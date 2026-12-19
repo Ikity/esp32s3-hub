@@ -1,0 +1,26 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <!-- Deep-blue canvas and circuit chip behind the devices. -->
+    <path android:fillColor="#102744" android:pathData="M0,0h108v108h-108z"/>
+    <path android:fillColor="#234766" android:pathData="M66,13h27v27h-27z"/>
+    <path android:fillColor="#64BDE1" android:pathData="M72,19h15v15h-15z"/>
+    <path android:fillColor="#163654" android:pathData="M76,23h7v7h-7z"/>
+    <path android:strokeColor="#64BDE1" android:strokeWidth="2"
+        android:pathData="M69,9v4 M77,9v4 M85,9v4 M93,9v4 M69,40v4 M77,40v4 M85,40v4 M93,40v4 M62,17h4 M62,25h4 M62,33h4 M93,17h4 M93,25h4 M93,33h4"/>
+    <!-- Phone on the left, with a glowing outgoing file. -->
+    <path android:fillColor="#65DAD0" android:pathData="M15,31h30q5,0 5,5v53q0,5 -5,5h-30q-5,0 -5,-5v-53q0,-5 5,-5z"/>
+    <path android:fillColor="#173D5B" android:pathData="M15,38h30v44h-30z"/>
+    <path android:fillColor="#FFFFFF" android:pathData="M23,50h11l5,5v17h-16z"/>
+    <path android:fillColor="#A7EDF1" android:pathData="M34,50v5h5z"/>
+    <path android:strokeColor="#65DAD0" android:strokeWidth="2" android:strokeLineCap="round"
+        android:pathData="M26,87h8"/>
+    <!-- Data stream and arrow from phone to PC. -->
+    <path android:strokeColor="#65DAD0" android:strokeWidth="3" android:strokeLineCap="round"
+        android:pathData="M51,58h23"/>
+    <path android:fillColor="#65DAD0" android:pathData="M68,52l9,6 -9,6z"/>
+    <!-- PC monitor and stand. -->
+    <path android:fillColor="#D7F2FC" android:pathData="M68,65h31q3,0 3,3v20q0,3 -3,3h-31q-3,0 -3,-3v-20q0,-3 3,-3z"/>
+    <path android:fillColor="#286183" android:pathData="M69,69h29v16h-29z"/>
+    <path android:fillColor="#65DAD0" android:pathData="M80,91h7v5h-7z M74,96h19v3h-19z"/>
+</vector>

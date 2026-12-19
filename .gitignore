@@ -1,0 +1,8 @@
+**/.pio/
+android/build-termux/
+android/assets/firmware/wifi.*
+dist/
+*.keystore
+*.idsig
+local.properties
+/esp32s2hid/

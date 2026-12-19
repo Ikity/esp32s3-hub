@@ -1,0 +1,533 @@
+package dev.dpass
+
+import android.Manifest
+import android.widget.ScrollView
+import android.widget.ViewFlipper
+import android.bluetooth.BluetoothGatt
+import android.bluetooth.BluetoothGattCallback
+import android.bluetooth.BluetoothGattCharacteristic
+import android.bluetooth.BluetoothGattDescriptor
+import android.bluetooth.BluetoothManager
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothProfile
+import android.bluetooth.le.ScanCallback
+import android.bluetooth.le.ScanResult
+import android.bluetooth.le.ScanFilter
+import android.bluetooth.le.ScanSettings
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.os.ParcelUuid
+import android.location.LocationManager
+import android.provider.OpenableColumns
+import android.view.ViewGroup
+import android.view.WindowManager
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.TextView
+import java.io.InputStream
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.util.UUID
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import dev.dpass.ota.FirmwareSwitcher
+
+class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
+    private lateinit var wifi: WifiPanel
+    private var command: String? = null
+    private val wifiService = UUID.fromString("9ad17663-0a6e-3ba6-8e46-b0897e153850")
+    private val wifiControl = UUID.fromString("9ad17663-0a6e-3ba6-8e46-b0897e153851")
+    private val serviceId = UUID.fromString("9ad17663-0a6e-3ba6-8e46-b0897e153840")
+    private val rxId = UUID.fromString("9ad17663-0a6e-3ba6-8e46-b0897e153841")
+    private val txId = UUID.fromString("9ad17663-0a6e-3ba6-8e46-b0897e153842")
+    private val cccdId = UUID.fromString("00002902-0000-1000-8000-00805f9b34fb")
+    private val main = Handler(Looper.getMainLooper())
+    private lateinit var status: TextView
+    private lateinit var pick: Button
+    private lateinit var send: Button
+    private lateinit var receive: Button
+    private lateinit var pathInput: EditText
+    private lateinit var firmwareButton: Button
+    private lateinit var firmwareSwitcher: FirmwareSwitcher
+    private var selected: Uri? = null
+    private var target: Uri? = null
+    private var requestedPath = ""
+    private var downloading = false
+    private class Connection(val downloading: Boolean, val uri: Uri?, val requestedPath: String) {
+        @Volatile var gatt: BluetoothGatt? = null
+        var rx: BluetoothGattCharacteristic? = null
+        var mtu = 23
+        var sequence = 0
+        @Volatile var workerStarted = false
+        var notificationsRequested = false
+        var scannerCallback: ScanCallback? = null
+        val events = LinkedBlockingQueue<Event>()
+    }
+    @Volatile private var connection: Connection? = null
+    private var busy = false
+    private var scanning = false
+    private var stopped = false
+
+    private data class Event(val type: String, val code: Int = 0, val data: ByteArray = byteArrayOf(), val sequence: Int = 0)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val layout = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(32, 48, 32, 32)
+        }
+        pick = Button(this).apply { text = "Выбрать файл" }
+        send = Button(this).apply { text = "Отправить на ПК"; isEnabled = false }
+        pathInput = EditText(this).apply {
+            hint = "Путь относительно папки -share"
+            isSingleLine = true
+        }
+        receive = Button(this).apply { text = "Скачать с ПК" }
+        status = TextView(this).apply { text = "DPass Hub  •  Подключите ESP32-S3 к ПК"; setPadding(32,18,32,18) }
+        firmwareButton = Button(this).apply { text = "Выбрать прошивку" }
+        firmwareSwitcher = FirmwareSwitcher(this) { updating ->
+            pauseHid(updating)
+            pick.isEnabled = !updating && !busy
+            send.isEnabled = !updating && !busy && selected != null
+            receive.isEnabled = !updating && !busy
+            pathInput.isEnabled = !updating && !busy
+            firmwareButton.isEnabled = !updating && !busy
+        }
+        firmwareButton.setOnClickListener { if (!busy && !wifi.running) firmwareSwitcher.show() }
+        layout.addView(TextView(this).apply { text = "DPass BLE  •  До 16 МиБ\nЗапустите DPass на компьютере." })
+        layout.addView(pick, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2))
+        layout.addView(send, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2))
+        layout.addView(pathInput, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2))
+        layout.addView(receive, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2))
+        val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val tabs = LinearLayout(this)
+        val pages = ViewFlipper(this)
+        wifi = WifiPanel(this, { !busy && !firmwareSwitcher.isBusy }, { cmd ->
+            if (!busy && !wifi.running && !firmwareSwitcher.isBusy) {
+                downloading = false; command = cmd; checkPermissionsAndScan()
+            }
+        }, { show(it) })
+        pages.addView(ScrollView(this).apply { addView(wifi.view) })
+        pages.addView(ScrollView(this).apply { addView(layout) })
+        pages.addView(hidPanel)
+        pages.addView(LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL; setPadding(32,48,32,32)
+            addView(TextView(this@MainActivity).apply {
+                text = "Прошивки ESP32-S3\n\nBLE — файлы по Bluetooth\nHID — клавиатура и мышь\nWi-Fi — файлы и LocalSend\n\nВыберите сначала текущую, затем нужную прошивку. Смена вкладки не перепрошивает плату."
+            })
+            addView(firmwareButton)
+        })
+        fun select(index: Int) {
+            if (pages.displayedChild == 2 && index != 2) pauseHid(false)
+            pages.displayedChild = index
+            for (i in 0 until tabs.childCount) {
+                val tab = tabs.getChildAt(i) as Button
+                tab.setBackgroundColor(if (i == index) 0xff5de1e6.toInt() else 0xff182735.toInt())
+                tab.setTextColor(if (i == index) 0xff0d1721.toInt() else -1)
+            }
+        }
+        listOf("Wi-Fi","BLE","HID","OTA").forEachIndexed { i,title ->
+            tabs.addView(Button(this).apply { text=title; setOnClickListener { select(i) } }, LinearLayout.LayoutParams(0,-2,1f))
+        }
+        select(0)
+        root.addView(tabs)
+        root.addView(pages,LinearLayout.LayoutParams(-1,0,1f))
+        root.addView(status)
+        setContentView(root)
+        pick.setOnClickListener {
+            startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
+            }, 1)
+        }
+        send.setOnClickListener { if(!wifi.running) { command=null; downloading = false; checkPermissionsAndScan() } }
+        receive.setOnClickListener {
+            if(wifi.running) return@setOnClickListener
+            command=null
+            val path = pathInput.text.toString().trim()
+            if (path.isEmpty() || path.toByteArray(Charsets.UTF_8).size > 500) {
+                show("Введите имя файла или полный путь (до 500 байт).")
+                return@setOnClickListener
+            }
+            requestedPath = path
+            downloading = true
+            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                type = "application/octet-stream"
+                addCategory(Intent.CATEGORY_OPENABLE)
+                putExtra(Intent.EXTRA_TITLE, path.replace('\\', '/').substringAfterLast('/'))
+            }, 3)
+        }
+    }
+
+    @Deprecated("For compatibility with API 26")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (resultCode == RESULT_OK && requestCode >= 50) wifi.result(requestCode,data)
+        if (requestCode == 1 && resultCode == RESULT_OK) {
+            selected = data?.data
+            send.isEnabled = selected != null && !busy
+            show("Файл выбран. Запустите Windows-клиент, затем нажмите «Отправить».")
+        }
+        if (requestCode == 3 && resultCode == RESULT_OK) {
+            target = data?.data
+            if (target != null) checkPermissionsAndScan()
+        }
+    }
+
+    private fun show(message: String, session: Connection? = null) = runOnUiThread {
+        if (session == null || connection === session) status.text = message
+    }
+
+    private fun checkPermissionsAndScan() {
+        val permissions = if (Build.VERSION.SDK_INT >= 31)
+            arrayOf(Manifest.permission.BLUETOOTH_SCAN, Manifest.permission.BLUETOOTH_CONNECT)
+        else arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+        val missing = permissions.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isNotEmpty()) requestPermissions(missing.toTypedArray(), 2) else scan()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, grants: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grants)
+        if (firmwareSwitcher.onPermissionsResult(requestCode, grants)) return
+        if (requestCode == 2 && grants.isNotEmpty() && grants.all { it == PackageManager.PERMISSION_GRANTED }) scan()
+        else if (requestCode == 2) {
+            discardTarget()
+            show("Для поиска ESP32 нужно разрешение Bluetooth.")
+        }
+    }
+
+    private fun discardTarget() {
+        val uri = target ?: return
+        target = null
+        try { contentResolver.delete(uri, null, null) } catch (_: Exception) { }
+    }
+
+    @Suppress("MissingPermission")
+    private fun scan() {
+        if (busy || firmwareSwitcher.isBusy) return
+        val adapter = getSystemService(BluetoothManager::class.java).adapter
+        if (adapter == null || !adapter.isEnabled) {
+            discardTarget(); show("Включите Bluetooth."); return
+        }
+        if (Build.VERSION.SDK_INT < 31) {
+            val location = getSystemService(LocationManager::class.java)
+            val enabled = if (Build.VERSION.SDK_INT >= 28) location.isLocationEnabled else
+                location.isProviderEnabled(LocationManager.GPS_PROVIDER) || location.isProviderEnabled(LocationManager.NETWORK_PROVIDER)
+            if (!enabled) {
+                discardTarget(); show("Для поиска BLE на Android 8–11 включите «Местоположение» в настройках телефона. GPS-координаты приложение не запрашивает."); return
+            }
+        }
+        busy = true; stopped = false; send.isEnabled = false; pick.isEnabled = false
+        receive.isEnabled = false; pathInput.isEnabled = false
+        firmwareButton.isEnabled = false
+        val session = Connection(downloading, if (downloading) target else selected, requestedPath)
+        connection = session
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val radio = command != null
+        show(if(radio) "Ищу DP-WiFi…" else "Ищу DPass-S3…")
+        scanning = true
+        val scannerCallback = scanCallbacks(session)
+        session.scannerCallback = scannerCallback
+        val scanner = adapter.bluetoothLeScanner
+        if (scanner == null) { finishTransfer("BLE-сканер недоступен. Выключите и включите Bluetooth.", session); return }
+        val filters = listOf(
+            ScanFilter.Builder().setServiceUuid(ParcelUuid(if(radio) wifiService else serviceId)).build(),
+            ScanFilter.Builder().setDeviceName(if(radio) "DP-WiFi" else "DPass-S3").build()
+        )
+        val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).setReportDelay(0).build()
+        try { scanner.startScan(filters, settings, scannerCallback) }
+        catch (e: Exception) { finishTransfer("Не удалось запустить BLE-поиск: ${e.message}", session); return }
+        main.postDelayed({
+            if (scanning && connection === session) {
+                scanner.stopScan(scannerCallback)
+                scanning = false
+                finishTransfer(if(radio) "DP-WiFi не найден. Установите прошивку Wi-Fi через OTA." else "DPass-S3 не найден. Проверьте прошивку BLE.", session)
+            }
+        }, 20000)
+    }
+
+    private fun scanCallbacks(session: Connection) = object : ScanCallback() {
+        @Suppress("MissingPermission")
+        override fun onScanResult(callbackType: Int, result: ScanResult) {
+            if (connection !== session || !scanning) return
+            val record = result.scanRecord
+            val hasService = record?.serviceUuids?.any { it.uuid == serviceId } == true
+            if (command==null && !DPassDiscovery.matches(record?.deviceName, hasService)) return
+            scanning = false
+            getSystemService(BluetoothManager::class.java).adapter.bluetoothLeScanner.stopScan(this)
+            show("Подключаюсь по BLE…")
+            session.gatt = result.device.connectGatt(this@MainActivity, false, callbacks(session), BluetoothDevice.TRANSPORT_LE)
+            main.postDelayed({
+                if (connection === session && !session.workerStarted)
+                    finishTransfer("Тайм-аут настройки BLE. Повторите подключение.", session)
+            }, 20000)
+        }
+
+        override fun onBatchScanResults(results: MutableList<ScanResult>) {
+            results.forEach { onScanResult(ScanSettings.CALLBACK_TYPE_ALL_MATCHES, it) }
+        }
+
+        override fun onScanFailed(errorCode: Int) = finishTransfer(
+            if (errorCode == 6) "Android временно ограничил BLE-поиск. Подождите 30 секунд и повторите."
+            else "Ошибка BLE-сканирования: $errorCode. Выключите и включите Bluetooth.", session)
+    }
+
+    private fun callbacks(session: Connection) = object : BluetoothGattCallback() {
+        @Suppress("MissingPermission")
+        override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
+            if (connection !== session) return
+            if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
+                if (!g.discoverServices()) finishTransfer("Не удалось начать поиск BLE-сервиса", session)
+            } else {
+                session.events.offer(Event("disconnect"))
+                finishTransfer("Связь BLE прервана: $status", session)
+            }
+        }
+
+        @Suppress("MissingPermission")
+        override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
+            if (connection !== session) return
+            if (status != BluetoothGatt.GATT_SUCCESS) { finishTransfer("Сервис BLE недоступен", session); return }
+            command?.let { cmd ->
+                val c=g.getService(wifiService)?.getCharacteristic(wifiControl)
+                if(c==null){finishTransfer("Нет BLE управления Wi-Fi",session);return}
+                c.value=cmd.toByteArray()
+                if(!g.writeCharacteristic(c)) finishTransfer("Не удалось передать команду",session)
+                return
+            }
+            session.rx = g.getService(serviceId)?.getCharacteristic(rxId)
+            if (session.rx == null || g.getService(serviceId)?.getCharacteristic(txId) == null) {
+                finishTransfer("Неверная прошивка ESP32", session); return
+            }
+            if (!g.requestMtu(247)) enableNotifications(g)
+        }
+
+        @Suppress("MissingPermission")
+        override fun onMtuChanged(g: BluetoothGatt, value: Int, status: Int) {
+            if (connection !== session || session.workerStarted) return
+            if (status == BluetoothGatt.GATT_SUCCESS) session.mtu = value
+            enableNotifications(g)
+        }
+
+        @Suppress("MissingPermission", "DEPRECATION")
+        private fun enableNotifications(g: BluetoothGatt) {
+            if (connection !== session || session.notificationsRequested) return
+            val tx = g.getService(serviceId)?.getCharacteristic(txId) ?: return
+            val descriptor = tx.getDescriptor(cccdId) ?: run { finishTransfer("Нет BLE CCCD", session); return }
+            if (!g.setCharacteristicNotification(tx, true)) { finishTransfer("Не включились BLE-уведомления", session); return }
+            val value = BluetoothGattDescriptor.ENABLE_NOTIFICATION_VALUE
+            session.notificationsRequested = true
+            val ok = if (Build.VERSION.SDK_INT >= 33)
+                g.writeDescriptor(descriptor, value) == BluetoothGatt.GATT_SUCCESS
+            else { descriptor.value = value; g.writeDescriptor(descriptor) }
+            if (!ok) finishTransfer("Не удалось подписаться на уведомления", session)
+        }
+
+        override fun onDescriptorWrite(g: BluetoothGatt, descriptor: BluetoothGattDescriptor, status: Int) {
+            if (connection !== session || descriptor.uuid != cccdId || session.workerStarted) return
+            if (status != BluetoothGatt.GATT_SUCCESS) { finishTransfer("Не удалось подписаться: $status", session); return }
+            session.workerStarted = true
+            Thread({ if (session.downloading) download(session) else transfer(session) }, "dpass-transfer").start()
+        }
+
+        override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            if(connection===session && characteristic.uuid==wifiControl){
+                finishTransfer(if(status==0) "Команда Wi-Fi $command принята платой" else "Ошибка BLE: $status",session)
+                return
+            }
+            if (connection === session && characteristic.uuid == rxId) session.events.offer(Event("write", status))
+        }
+
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, value: ByteArray) {
+            if (connection !== session || characteristic.uuid != txId) return
+            if (value.size < 6 || value[0] != 0x0a.toByte()) {
+                session.events.offer(Event("legacy")); return
+            }
+            val sequence = ByteBuffer.wrap(value, 1, 4).order(ByteOrder.LITTLE_ENDIAN).int
+            session.events.offer(Event("ack", value[5].toInt() and 255, value.copyOfRange(6, value.size), sequence))
+        }
+
+        @Deprecated("For compatibility with API 26")
+        override fun onCharacteristicChanged(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic) {
+            @Suppress("DEPRECATION")
+            onCharacteristicChanged(g, characteristic, characteristic.value ?: byteArrayOf())
+        }
+    }
+
+    @Suppress("MissingPermission", "DEPRECATION")
+    private fun sendPacket(session: Connection, value: ByteArray): ByteArray {
+        val g = session.gatt ?: error("Нет соединения")
+        val characteristic = session.rx ?: error("Нет BLE RX")
+        val sequence = ++session.sequence
+        val packet = ByteBuffer.allocate(value.size + 5).order(ByteOrder.LITTLE_ENDIAN)
+            .put(0x0a.toByte()).putInt(sequence).put(value).array()
+        repeat(3) { attempt ->
+            check(connection === session) { "Соединение закрыто" }
+            val ok = if (Build.VERSION.SDK_INT >= 33)
+                g.writeCharacteristic(characteristic, packet, BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT) == BluetoothGatt.GATT_SUCCESS
+            else {
+                characteristic.value = packet
+                characteristic.writeType = BluetoothGattCharacteristic.WRITE_TYPE_DEFAULT
+                g.writeCharacteristic(characteristic)
+            }
+            if (!ok) {
+                if (attempt == 2) error("BLE не принял пакет $sequence")
+                Thread.sleep(100)
+                return@repeat
+            }
+            var written = false; var acknowledged = false
+            var response = byteArrayOf()
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(13)
+            while (!written || !acknowledged) {
+                val remaining = deadline - System.nanoTime()
+                val event = if (remaining > 0) session.events.poll(remaining, TimeUnit.NANOSECONDS) else null
+                if (event == null) {
+                    // Never overlap two Android GATT operations. Only retry after
+                    // the write callback has released the previous operation.
+                    check(written) { "Нет подтверждения BLE-записи пакета $sequence" }
+                    break
+                }
+                when (event.type) {
+                    "write" -> { check(event.code == BluetoothGatt.GATT_SUCCESS) { "BLE запись: ${event.code}" }; written = true }
+                    "ack" -> if (event.sequence == sequence) {
+                        check(event.code == 0) {
+                            when (event.code) {
+                                1 -> "ПК отклонил пакет $sequence (см. консоль DPass.exe)"
+                                2 -> "Нет полного ответа ПК на пакет $sequence (проверьте COM-порт)"
+                                3 -> "Ошибка записи в USB (пакет $sequence)"
+                                else -> "Ошибка моста: ${event.code}, пакет $sequence"
+                            }
+                        }
+                        response = event.data; acknowledged = true
+                    }
+                    "legacy" -> error("Обновите прошивку ESP32: требуется поддержка надёжной передачи")
+                    "disconnect" -> error("Соединение разорвано")
+                }
+            }
+            if (written && acknowledged) return response
+            show("Повтор подтверждения пакета $sequence (${attempt + 1}/3)…", session)
+        }
+        error("ESP32 не подтвердил пакет $sequence после трёх попыток")
+    }
+
+    private fun download(session: Connection) {
+        val uri = session.uri ?: run { finishTransfer("Не выбран файл назначения", session); return }
+        var complete = false
+        try {
+            sendPacket(session, byteArrayOf(9)) // Reset any unfinished transfer on the PC.
+            val chunk = (session.mtu - 9).coerceIn(14, 238)
+            session.requestedPath.toByteArray(Charsets.UTF_8).asList().chunked(chunk).forEach {
+                sendPacket(session, byteArrayOf(6) + it)
+            }
+            val sizeBytes = sendPacket(session, byteArrayOf(8))
+            require(sizeBytes.size == 8) { "Неверный ответ ПК на запрос файла" }
+            val size = ByteBuffer.wrap(sizeBytes).order(ByteOrder.LITTLE_ENDIAN).long
+            require(size in 0..16L * 1024 * 1024) { "Размер файла вне допустимого диапазона" }
+            var received = 0L
+            contentResolver.openOutputStream(uri, "w")!!.use { output ->
+                while (received < size) {
+                    val count = minOf(chunk.toLong(), size - received).toInt()
+                    val bytes = sendPacket(session, byteArrayOf(7, count.toByte(), (count shr 8).toByte()))
+                    require(bytes.size in 1..count) { "Неверный блок файла от ПК" }
+                    output.write(bytes)
+                    received += bytes.size
+                    if (received % 16384 < bytes.size) show("Получено $received / $size байт", session)
+                }
+                output.flush()
+            }
+            complete = true
+            finishTransfer("Готово: $received байт сохранено на телефоне.", session)
+        } catch (e: Exception) {
+            finishTransfer("Ошибка загрузки: ${e.message}", session)
+        } finally {
+            if (!complete) try { contentResolver.delete(uri, null, null) } catch (_: Exception) { }
+        }
+    }
+
+    private fun transfer(session: Connection) {
+        val uri = session.uri ?: run { finishTransfer("Не выбран файл", session); return }
+        try {
+            val meta = contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+                if (!cursor.moveToFirst()) null else {
+                    val n = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                    val s = cursor.getColumnIndex(OpenableColumns.SIZE)
+                    Pair(if (n >= 0) cursor.getString(n) ?: "file.bin" else "file.bin",
+                        if (s >= 0 && !cursor.isNull(s)) cursor.getLong(s) else -1L)
+                }
+            } ?: Pair("file.bin", -1L)
+            val size = if (meta.second >= 0) meta.second else contentResolver.openInputStream(uri)!!.use { countBytes(it) }
+            require(size <= 16L * 1024 * 1024) { "Файл больше 16 МБ" }
+            sendPacket(session, ByteBuffer.allocate(9).order(ByteOrder.LITTLE_ENDIAN).put(1).putLong(size).array())
+            val chunk = (session.mtu - 9).coerceIn(14, 238)
+            val name = meta.first.toByteArray(Charsets.UTF_8).take(200).toByteArray()
+            name.asList().chunked(chunk).forEach { part -> sendPacket(session, byteArrayOf(2) + part) }
+            var total = 0L
+            contentResolver.openInputStream(uri)!!.use { input ->
+                val bytes = ByteArray(chunk)
+                while (true) {
+                    val n = input.read(bytes)
+                    if (n < 0) break
+                    if (n == 0) continue
+                    sendPacket(session, byteArrayOf(3) + bytes.copyOf(n))
+                    total += n
+                    if (total % 16384 < n) show("Передано $total / $size байт", session)
+                }
+            }
+            require(total == size) { "Размер файла изменился во время передачи" }
+            sendPacket(session, byteArrayOf(4))
+            finishTransfer("Готово: $total байт сохранено на ПК.", session)
+        } catch (e: Exception) {
+            finishTransfer("Ошибка: ${e.message}", session)
+        }
+    }
+
+    private fun countBytes(input: InputStream): Long {
+        var total = 0L; val buf = ByteArray(8192)
+        while (true) { val n = input.read(buf); if (n < 0) return total; total += n }
+    }
+
+    @Suppress("MissingPermission")
+    private fun finishTransfer(message: String, session: Connection? = connection): Unit = runOnUiThread {
+        if (stopped || connection !== session) return@runOnUiThread
+        stopped = true; busy = false
+        connection = null // Ignore late callbacks BEFORE disconnect/close.
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        session?.events?.offer(Event("disconnect"))
+        if (scanning) {
+            session?.scannerCallback?.let {
+                getSystemService(BluetoothManager::class.java).adapter?.bluetoothLeScanner?.stopScan(it)
+            }
+            scanning = false
+        }
+        if (downloading) {
+            if (!message.startsWith("Готово:")) discardTarget() else target = null
+        }
+        send.isEnabled = selected != null
+        pick.isEnabled = true
+        receive.isEnabled = true
+        pathInput.isEnabled = true
+        firmwareButton.isEnabled = true
+        status.text = message
+        session?.gatt?.disconnect(); session?.gatt?.close(); session?.gatt = null
+    }
+
+    @Suppress("MissingPermission")
+    override fun onDestroy() {
+        super.onDestroy()
+        firmwareSwitcher.close()
+        wifi.close()
+        val session = connection
+        connection = null
+        if (scanning) session?.scannerCallback?.let {
+            getSystemService(BluetoothManager::class.java).adapter?.bluetoothLeScanner?.stopScan(it)
+        }
+        session?.events?.offer(Event("disconnect"))
+        session?.gatt?.disconnect(); session?.gatt?.close()
+    }
+}
