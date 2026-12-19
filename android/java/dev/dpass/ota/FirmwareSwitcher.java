@@ -40,6 +40,7 @@ public final class FirmwareSwitcher {
     private volatile HttpURLConnection http;
     private volatile boolean busy, uploading, destroyed;
     private static final String[] MODES={"DPass BLE","HID","DPass Wi-Fi"};
+    private static final String[] TARGETS={"DPass BLE · USB63","HID","DPass Wi-Fi"};
     private static final String[] IMAGES={"dpass","hid","wifi"};
     private static final String[] SSID={"DPass-Update","ESP32Keyboard","DPass-Link"};
     private static final String[] PASSWORD={"DPassUpdate-32","12345678","DPassLink-32"};
@@ -60,7 +61,7 @@ public final class FirmwareSwitcher {
             .setItems(MODES, (d,i) -> {
                 source=i;
                 new AlertDialog.Builder(activity).setTitle("Что установить?")
-                    .setItems(MODES,(dialog,which)->confirm(which)).show();
+                    .setItems(TARGETS,(dialog,which)->confirm(which)).show();
             })
             .setNegativeButton("Отмена", null).show();
     }

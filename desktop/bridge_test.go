@@ -11,9 +11,50 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
+
+type fragmentedPort struct {
+	chunks [][]byte
+	bytes.Buffer
+}
+
+func (p *fragmentedPort) Read(dst []byte) (int, error) {
+	if len(p.chunks) == 0 {
+		return 0, io.EOF
+	}
+	n := copy(dst, p.chunks[0])
+	p.chunks = p.chunks[1:]
+	return n, nil
+}
+func TestBLEFirstPacketAcrossEmptyReads(t *testing.T) {
+	p := &fragmentedPort{chunks: [][]byte{
+		[]byte("DP01"), nil, {9}, nil, {0, 1, 1}, nil, nil, {0, 0, 0, 0, 0, 0, 0},
+	}}
+	if err := run(p, &service{inbox: t.TempDir()}); err != io.EOF || p.String() != "AK01\x00" {
+		t.Fatal(err, p.Bytes())
+	}
+}
+func TestRememberPassword(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "DPassHub", "password.v1")
+	if _, err := configurePassword(path, "Пример 1"); err != nil {
+		t.Fatal(err)
+	}
+	v, err := configurePassword(path, "")
+	if err != nil || !v.accepts(phoneCredential("Пример 1")) || v.accepts(phoneCredential("wrong")) {
+		t.Fatal("password reload", err)
+	}
+	v, err = configurePassword(path, "new")
+	if err != nil || !v.accepts(phoneCredential("new")) || v.accepts(phoneCredential("Пример 1")) {
+		t.Fatal("password replacement", err)
+	}
+	args := cliArgs([]string{"COM7", "Пример 1", "-share", "Docs"})
+	if !slices.Equal(args, []string{"-port", "COM7", "-password", "Пример 1", "-share", "Docs"}) {
+		t.Fatal(args)
+	}
+}
 
 func TestBridge(t *testing.T) {
 	dir := t.TempDir()
@@ -22,7 +63,11 @@ func TestBridge(t *testing.T) {
 		t.Fatal(e)
 	}
 	defer root.Close()
-	s := &service{inbox: dir, share: root, key: "demo"}
+	key, err := configurePassword(filepath.Join(t.TempDir(), "auth"), "demo")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := &service{inbox: dir, share: root, key: key}
 	host, device := net.Pipe()
 	defer device.Close()
 	go func() { defer host.Close(); run(host, s) }()
@@ -31,7 +76,7 @@ func TestBridge(t *testing.T) {
 	call := func(method, path string, data []byte, want int) []byte {
 		t.Helper()
 		id++
-		raw := append([]byte(fmt.Sprintf("%s %s HTTP/1.1\r\nHost: dpass\r\nX-DPass-Key: demo\r\nContent-Length: %d\r\n\r\n", method, path, len(data))), data...)
+		raw := append([]byte(fmt.Sprintf("%s %s HTTP/1.1\r\nHost: dpass\r\nX-DPass-Key: %s\r\nContent-Length: %d\r\n\r\n", method, path, phoneCredential("demo"), len(data))), data...)
 		var response bytes.Buffer
 		for {
 			seq++

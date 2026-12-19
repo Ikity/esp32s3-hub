@@ -22,9 +22,10 @@ import (
 // is served over the virtual connection and never listens on the PC LAN.
 type panel struct {
 	sync.Mutex
-	Ports                          []string
-	Port, Inbox, Share, Key, Error string
-	Events                         []string
+	Ports                     []string
+	Port, Inbox, Share, Error string
+	Started, Saved            bool
+	Events                    []string
 }
 
 func (p *panel) Write(b []byte) (int, error) {
@@ -45,6 +46,10 @@ func controlPanel(inbox, share string) {
 	host := l.Addr().String()
 	url := "http://" + host + path
 	p := &panel{Inbox: inbox, Share: share}
+	if path, err := passwordFile(); err == nil {
+		v, _ := configurePassword(path, "")
+		p.Saved = len(v) > 0
+	}
 	if abs, e := filepath.Abs(inbox); e == nil {
 		p.Inbox = abs
 	}
@@ -70,10 +75,10 @@ func controlPanel(inbox, share string) {
 		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 		p.Lock()
 		defer p.Unlock()
-		if p.Key == "" {
+		if !p.Started {
 			p.Ports, _ = serial.GetPortsList()
 		}
-		if r.Method == "POST" && p.Key == "" {
+		if r.Method == "POST" && !p.Started {
 			r.Body = http.MaxBytesReader(w, r.Body, 8192)
 			p.Port = r.PostFormValue("port")
 			p.Inbox = r.PostFormValue("in")
@@ -86,10 +91,11 @@ func controlPanel(inbox, share string) {
 			}
 			if !valid {
 				p.Error = "Выберите подключённый порт"
-			} else if s, err := newService(p.Inbox, p.Share); err != nil {
+			} else if s, err := newService(p.Inbox, p.Share, r.PostFormValue("password")); err != nil {
 				p.Error = err.Error()
 			} else {
-				p.Key = s.key
+				p.Started = true
+				p.Saved = len(s.key) > 0
 				p.Error = ""
 				go connect(p.Port, s)
 				http.Redirect(w, r, path, 303)
@@ -103,25 +109,25 @@ func controlPanel(inbox, share string) {
 
 var page = template.Must(template.New("panel").Parse(`<!doctype html>
 <html lang="ru"><meta charset="utf-8"><title>DPass Hub</title>
-{{if .Key}}<meta http-equiv="refresh" content="4">{{end}}
+{{if .Started}}<meta http-equiv="refresh" content="4">{{end}}
 <style>
 body{background:#0d1721;color:#e8f4f6;font:16px system-ui;margin:9vh auto;max-width:620px;padding:0 20px}
 main{background:#182735;padding:26px;border-radius:20px}h1{font-size:36px;margin-bottom:8px}
 small,b{color:#5de1e6}label,pre{color:#b4cad2}pre{white-space:pre-wrap;overflow-wrap:anywhere}
 select,input,button{box-sizing:border-box;font:inherit;width:100%;margin:8px 0 18px;padding:12px;border:0;border-radius:8px}
 input,select{background:#223848;color:white}button{background:#5de1e6;color:#0d1721;font-weight:bold;cursor:pointer}
-strong{display:block;color:#5de1e6;font:28px monospace;letter-spacing:2px;margin:6px 0}
 </style>
 <small>ESP32-S3　 /　 BLE + WI-FI</small><h1>DPass Hub</h1>
 <p>Приём файлов USB · LocalSend</p><main>
-{{if .Key}}
+{{if .Started}}
 <b>{{.Port}}</b><p>Приём: {{.Inbox}}<br>Доступ с телефона: {{if .Share}}{{.Share}}{{else}}выключен{{end}}</p>
-Phone key <strong>{{.Key}}</strong>
+{{if .Saved}}Пароль доступа к ПК сохранён.{{else}}Без пароля доступны BLE и LocalSend.{{end}}
 <pre>{{range .Events}}{{.}}{{end}}</pre>
 <small>Для смены настроек перезапустите клиент.</small>
 {{else}}
 <p>{{.Error}}</p><form method="post">
 <label>Порт ESP32<select name="port" required>{{range .Ports}}<option>{{.}}</option>{{else}}<option value="">Подключите плату и обновите страницу</option>{{end}}</select></label>
+<label>Пароль для DPass Hub по Wi-Fi<input type="password" name="password" autocomplete="new-password" placeholder="{{if .Saved}}Сохранён • оставьте пустым или задайте новый{{else}}Задайте один раз • без него только BLE и LocalSend{{end}}"></label>
 <label>Папка автоприёма<input name="in" value="{{.Inbox}}" required></label>
 <label>Папка для скачивания на телефон<input name="share" value="{{.Share}}" placeholder="Пусто — доступ выключен"></label>
 <button>Запустить мост</button></form>

@@ -28,7 +28,7 @@ type file struct {
 type service struct {
 	inbox    string
 	share    *os.Root
-	key      string
+	key      verifier
 	mu       sync.Mutex
 	id, peer string
 	expires  time.Time
@@ -145,8 +145,8 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Connection", "close")
 	q := r.URL.Query()
 	if strings.HasPrefix(r.URL.Path, "/pc/") {
-		if s.key == "" || r.Header.Get("X-DPass-Key") != s.key {
-			w.WriteHeader(403)
+		if !s.key.accepts(r.Header.Get("X-DPass-Key")) {
+			w.WriteHeader(401)
 			return
 		}
 		if r.Method == "POST" && r.URL.Path == "/pc/send" {

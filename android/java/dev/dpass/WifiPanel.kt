@@ -9,6 +9,7 @@ import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.OpenableColumns
 import android.provider.Settings
+import android.util.Base64
 import android.view.WindowManager
 import android.widget.*
 import org.json.JSONArray
@@ -17,6 +18,7 @@ import java.io.InputStream
 import java.io.OutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.Executors
 
@@ -24,7 +26,12 @@ class WifiPanel(private val a: Activity, private val ready: ()->Boolean,
                 command: (String)->Unit, private val status: (String)->Unit) {
     val view = LinearLayout(a).apply { orientation=LinearLayout.VERTICAL; setPadding(32,32,32,24) }
     private val worker=Executors.newSingleThreadExecutor()
-    private val key=EditText(a).apply { hint="Phone key из окна DPass"; isSingleLine=true; inputType=0x91 }
+    private val prefs=a.getSharedPreferences("desktop",Activity.MODE_PRIVATE)
+    private val key=EditText(a).apply {
+        hint=if(prefs.contains("access")) "Пароль сохранён • введите для замены" else "Пароль из WebUI или CLI компьютера"
+        isSingleLine=true
+        inputType=android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+    }
     private var access=""
     private var folder=""
     private data class Item(val name:String,val size:Long,val dir:Boolean=false)
@@ -65,20 +72,22 @@ class WifiPanel(private val a: Activity, private val ready: ()->Boolean,
     }
     private fun checkReady():Boolean {
         if(!ready() || running) {status("Дождитесь окончания операции");return false}
-        access=key.text.toString().trim()
-        if(access.isEmpty()){status("Введите Phone key из окна DPass");return false}
+        val password=key.text.toString()
+        access=if(password.isEmpty()) prefs.getString("access","").orEmpty() else
+            Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(password.toByteArray()),Base64.NO_WRAP)
+        if(access.isEmpty()){status("Укажите пароль доступа к ПК");return false}
         return true
     }
     private fun job(task:()->String){
         if(!checkReady())return
-        running=true;cancelled=false
+        running=true;cancelled=false;key.isEnabled=false
         a.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         status("Подключение…")
         worker.execute{
             val msg=try{task()}catch(e:Exception){if(cancelled)"Отменено" else "Ошибка: ${e.message}"}
             finally { active?.disconnect();active=null }
             a.runOnUiThread{
-                running=false
+                running=false;key.isEnabled=true
                 a.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 status(msg)
             }
@@ -101,7 +110,19 @@ class WifiPanel(private val a: Activity, private val ready: ()->Boolean,
     }
     private fun HttpURLConnection.verify(){
         val code=responseCode
-        check(code in 200..299){if(code==403)"Доступ запрещён: проверьте Phone key и -share" else "HTTP $code"}
+        if(url.host=="127.0.0.1"){
+            check(code in 200..299){"LocalSend: HTTP $code"}
+            return
+        }
+        check(code in 200..299){when(code){
+            401 -> "Введите правильный пароль доступа к ПК"
+            403 -> "На ПК не задана папка для скачивания (-share)"
+            else -> "HTTP $code"
+        }}
+        if(prefs.getString("access",null)!=access){
+            prefs.edit().putString("access",access).apply()
+            a.runOnUiThread { key.text.clear();key.hint="Пароль сохранён • введите для замены" }
+        }
     }
     private fun path(name:String)=if(folder.isEmpty())name else "$folder/$name"
     private fun browse(dir:String)=job{

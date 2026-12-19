@@ -107,6 +107,17 @@ func (t timedReader) Read(b []byte) (int, error) {
 
 var errGap = io.ErrNoProgress
 
+// DP01 has no retransmission. Keep partial headers and bodies through
+// empty serial reads until the original receiver's shared deadline.
+func peekUntil(r *bufio.Reader, n int, deadline time.Time) ([]byte, error) {
+	for {
+		data, err := r.Peek(n)
+		if err != errGap || !time.Now().Before(deadline) {
+			return data, err
+		}
+	}
+}
+
 func run(port io.ReadWriter, s *service) error {
 	r := bufio.NewReaderSize(timedReader{port}, 8192)
 	l := link{service: s}
@@ -127,12 +138,15 @@ func run(port io.ReadWriter, s *service) error {
 			continue
 		}
 		header := headerLen
+		var deadline time.Time
 		if kind == "DP01" {
 			header = 6
+			deadline = time.Now().Add(8 * time.Second)
 		}
-		head, e := r.Peek(header)
+		head, e := peekUntil(r, header, deadline)
 		if e == errGap {
-			r.Discard(1)
+			log.Printf("%s: partial header %d/%d", kind, len(head), header)
+			r.Discard(r.Buffered())
 			continue
 		}
 		if e != nil {
@@ -154,7 +168,7 @@ func run(port io.ReadWriter, s *service) error {
 			}
 			size = headerLen + 4 + n
 		}
-		frame, e := r.Peek(size)
+		frame, e := peekUntil(r, size, deadline)
 		if e == errGap {
 			log.Printf("%s: partial frame %d/%d", kind, len(frame), size)
 			r.Discard(r.Buffered())
@@ -165,12 +179,16 @@ func run(port io.ReadWriter, s *service) error {
 		}
 		var answer []byte
 		if kind == "DP01" {
+			op := frame[6]
 			body, e := old.handle(s, frame[6:])
 			if e != nil {
-				log.Print(e)
+				log.Printf("BLE DP01 op=%d rejected: %v", op, e)
 				old.reset()
 				answer = []byte("AK01\x01")
 			} else {
+				if op == 1 || op == 9 {
+					log.Printf("BLE DP01 start op=%d, sending ACK", op)
+				}
 				answer = append([]byte("AK01\x00"), body...)
 			}
 		} else {

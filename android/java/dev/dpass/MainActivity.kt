@@ -399,7 +399,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                         check(event.code == 0) {
                             when (event.code) {
                                 1 -> "ПК отклонил пакет $sequence (см. консоль DPass.exe)"
-                                2 -> "Нет полного ответа ПК на пакет $sequence (проверьте COM-порт)"
+                                2 -> "Пакет №$sequence: плата не получила полный ответ ПК по USB. Проверьте журнал DPass и прошивку BLE USB63."
                                 3 -> "Ошибка записи в USB (пакет $sequence)"
                                 else -> "Ошибка моста: ${event.code}, пакет $sequence"
                             }
