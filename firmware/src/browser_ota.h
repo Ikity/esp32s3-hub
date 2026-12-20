@@ -9,7 +9,8 @@
 // App-only OTA; keep this file identical in the DPass and HID projects.
 class BrowserOta {
 public:
-    void begin(WebServer& server, uint32_t windowMs = 0) {
+    void begin(WebServer& server, uint32_t windowMs = 0, void (*beforeWrite)() = nullptr) {
+        detach = beforeWrite;
         http = &server;
         started = millis();
         window = windowMs;
@@ -50,6 +51,7 @@ x.send(data);};
 
 private:
     WebServer* http = nullptr;
+    void (*detach)() = nullptr;
     uint32_t started = 0, window = 0, rebootAt = 0;
     size_t expected = 0, received = 0;
     bool writing = false, complete = false, reboot = false;
@@ -108,6 +110,7 @@ private:
                 if (header.magic != ESP_IMAGE_HEADER_MAGIC || header.chip_id != ESP_CHIP_ID_ESP32S3) {
                     fail("Not an ESP32-S3 application image"); return;
                 }
+                if (detach) detach();
                 if (!Update.begin(expected, U_FLASH)) { fail(Update.errorString()); return; }
                 writing = true;
             }

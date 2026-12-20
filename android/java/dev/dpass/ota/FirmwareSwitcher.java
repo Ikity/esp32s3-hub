@@ -39,11 +39,12 @@ public final class FirmwareSwitcher {
     private AlertDialog progress;
     private volatile HttpURLConnection http;
     private volatile boolean busy, uploading, destroyed;
-    private static final String[] MODES={"DPass BLE","HID","DPass Wi-Fi"};
-    private static final String[] TARGETS={"DPass BLE · USB63","HID","DPass Wi-Fi"};
-    private static final String[] IMAGES={"dpass","hid","wifi"};
-    private static final String[] SSID={"DPass-Update","ESP32Keyboard","DPass-Link"};
-    private static final String[] PASSWORD={"DPassUpdate-32","12345678","DPassLink-32"};
+    private static final String[] MODES={"DPass BLE","HID","DPass Wi-Fi","USB Storage"};
+    private static final String[] TARGETS={"DPass BLE · USB63","HID","DPass Wi-Fi","USB Storage"};
+    private static final String[] IMAGES={"dpass","hid","wifi","storage"};
+    private static final String[] SSID={"DPass-Update","ESP32Keyboard","DPass-Link","DPass-USB"};
+    private static final String[] PASSWORD={"DPassUpdate-32","12345678","DPassLink-32","DPassUSB-32"};
+    private static final boolean[] HIDDEN={true,false,true,false};
     private int source, target;
     private int generation;
 
@@ -69,7 +70,9 @@ public final class FirmwareSwitcher {
     private void confirm(int destination) {
         target=destination;
         String note = source==0 ? "Перезапустите плату: сеть DPass-Update доступна первые 5 минут."
-            : source==1 ? "Используется сеть ESP32Keyboard." : "Сначала включите скрытую сеть DPass-Link по Bluetooth.";
+            : source==1 ? "Используется сеть ESP32Keyboard."
+            : source==3 ? "Извлеките диск на ПК. Используется сеть DPass-USB."
+            : "Сначала включите скрытую сеть DPass-Link по Bluetooth.";
         new AlertDialog.Builder(activity).setTitle("Установить " + MODES[target] + "?")
             .setMessage(note + "\n\nГотовый образ уже включён в приложение. Android попросит подтвердить подключение к Wi-Fi без интернета. Не отключайте питание; управление и передача файлов будут недоступны до перезагрузки.")
             .setPositiveButton("Продолжить", (dialog, which) -> begin())
@@ -110,7 +113,7 @@ public final class FirmwareSwitcher {
         final int run = generation;
         if (Build.VERSION.SDK_INT < 29) {
             new AlertDialog.Builder(activity).setTitle("Подключитесь к Wi-Fi платы")
-                .setMessage("Сеть: "+SSID[source]+", пароль: "+PASSWORD[source]+(source==1?"":" (скрытая сеть)"))
+                .setMessage("Сеть: "+SSID[source]+", пароль: "+PASSWORD[source]+(HIDDEN[source]?" (скрытая сеть)":""))
                 .setPositiveButton("Настройки Wi-Fi", (d, w) -> {
                     activity.startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
                     manualConnection(run);
@@ -121,7 +124,7 @@ public final class FirmwareSwitcher {
         WifiNetworkSpecifier specifier = new WifiNetworkSpecifier.Builder()
             .setSsid(SSID[source])
             .setWpa2Passphrase(PASSWORD[source])
-            .setIsHiddenSsid(source!=1).build();
+            .setIsHiddenSsid(HIDDEN[source]).build();
         NetworkRequest request = new NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -217,7 +220,8 @@ public final class FirmwareSwitcher {
                         throw new Exception("OTA: HTTP " + code + ": " + response);
                 } finally { connection.disconnect(); http = null; }
                 ui.post(() -> { if (active(run)) finish(true, "Прошивка " + MODES[target] + " записана. Плата перезагружается.\n" +
-                    (target==1 ? "Подключитесь к ESP32Keyboard и откройте вкладку HID." : target==2 ? "Включите точку на вкладке Wi-Fi." : "Откройте вкладку BLE.")); });
+                    (target==3 ? "Откройте вкладку USB. Сеть DPass-USB, пароль DPassUSB-32."
+                    : target==1 ? "Подключитесь к ESP32Keyboard и откройте вкладку HID." : target==2 ? "Включите точку на вкладке Wi-Fi." : "Откройте вкладку BLE.")); });
             } catch (Exception error) {
                 ui.post(() -> { if (active(run)) finish(false, message(error) + "\nЕсли связь пропала во время записи, результат не подтверждён. Проверьте, какая прошивка запустилась; не считайте потерю Wi-Fi признаком успеха."); });
             }

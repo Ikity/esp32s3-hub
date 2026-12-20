@@ -10,11 +10,21 @@ mkdir -p "$out/dex"
 mkdir -p "$out/res"
 mkdir -p "$out/java"
 mkdir -p "$root/../dist"
+mkdir -p "$root/assets/clients"
+for client in DPass.exe dpass-linux-amd64; do
+  cp "$root/../dist/$client" "$root/assets/clients/$client"
+  wc -c < "$root/assets/clients/$client" > "$root/assets/clients/$client.size"
+done
+cmp "$root/../firmware/.pio/build/esp32s3/partitions.bin" "$root/../firmware/.pio/build/storage/partitions.bin"
 cp "$root/../firmware/.pio/build/esp32s3/firmware.bin" "$root/assets/firmware/wifi.bin"
+cp "$root/../firmware/.pio/build/storage/firmware.bin" "$root/assets/firmware/storage.bin"
 cp "$root/assets/firmware/wifi.bin" "$root/../dist/DPass-WiFi-OTA.bin"
+cp "$root/assets/firmware/storage.bin" "$root/../dist/DPass-Storage-OTA.bin"
 cd "$root/assets/firmware"
 sha256sum wifi.bin | cut -d' ' -f1 > wifi.sha256
-for target in wifi hid dpass; do
+sha256sum storage.bin | cut -d' ' -f1 > storage.sha256
+for target in wifi hid dpass storage; do
+  test "$(wc -c < "$target.bin")" -ge 24
   test "$(wc -c < "$target.bin")" -le 1310720
   test "$(sha256sum "$target.bin" | cut -d' ' -f1)" = "$(cat "$target.sha256")"
 done

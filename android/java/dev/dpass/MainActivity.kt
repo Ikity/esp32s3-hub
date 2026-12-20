@@ -40,6 +40,7 @@ import dev.dpass.ota.FirmwareSwitcher
 
 class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
     private lateinit var wifi: WifiPanel
+    private lateinit var storage: StoragePanel
     private var command: String? = null
     private val wifiService = UUID.fromString("9ad17663-0a6e-3ba6-8e46-b0897e153850")
     private val wifiControl = UUID.fromString("9ad17663-0a6e-3ba6-8e46-b0897e153851")
@@ -99,7 +100,10 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             pathInput.isEnabled = !updating && !busy
             firmwareButton.isEnabled = !updating && !busy
         }
-        firmwareButton.setOnClickListener { if (!busy && !wifi.running) firmwareSwitcher.show() }
+        firmwareButton.setOnClickListener {
+            if(storage.running) show("Сначала извлеките диск на ПК и отключите его на вкладке USB")
+            else if (!busy && !wifi.running) firmwareSwitcher.show()
+        }
         layout.addView(TextView(this).apply { text = "DPass BLE  •  До 16 МиБ\nЗапустите DPass на компьютере." })
         layout.addView(pick, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2))
         layout.addView(send, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2))
@@ -108,18 +112,20 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         val tabs = LinearLayout(this)
         val pages = ViewFlipper(this)
-        wifi = WifiPanel(this, { !busy && !firmwareSwitcher.isBusy }, { cmd ->
-            if (!busy && !wifi.running && !firmwareSwitcher.isBusy) {
+        storage=StoragePanel(this,{!busy && !wifi.running && !firmwareSwitcher.isBusy},{show(it)})
+        wifi = WifiPanel(this, { !busy && !storage.running && !firmwareSwitcher.isBusy }, { cmd ->
+            if (!busy && !storage.running && !wifi.running && !firmwareSwitcher.isBusy) {
                 downloading = false; command = cmd; checkPermissionsAndScan()
             }
         }, { show(it) })
         pages.addView(ScrollView(this).apply { addView(wifi.view) })
         pages.addView(ScrollView(this).apply { addView(layout) })
         pages.addView(hidPanel)
+        pages.addView(ScrollView(this).apply {addView(storage.view)})
         pages.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(32,48,32,32)
             addView(TextView(this@MainActivity).apply {
-                text = "Прошивки ESP32-S3\n\nBLE — файлы по Bluetooth\nHID — клавиатура и мышь\nWi-Fi — файлы и LocalSend\n\nВыберите сначала текущую, затем нужную прошивку. Смена вкладки не перепрошивает плату."
+                text = "Прошивки ESP32-S3\n\nBLE — файлы по Bluetooth\nHID — клавиатура и мышь\nWi-Fi — файлы и LocalSend\nUSB Storage — диск без клиента ПК\n\nВыберите сначала текущую, затем нужную прошивку. Смена вкладки не перепрошивает плату."
             })
             addView(firmwareButton)
         })
@@ -132,8 +138,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                 tab.setTextColor(if (i == index) 0xff0d1721.toInt() else -1)
             }
         }
-        listOf("Wi-Fi","BLE","HID","OTA").forEachIndexed { i,title ->
-            tabs.addView(Button(this).apply { text=title; setOnClickListener { select(i) } }, LinearLayout.LayoutParams(0,-2,1f))
+        listOf("Wi-Fi","BLE","HID","USB","OTA").forEachIndexed { i,title ->
+            tabs.addView(Button(this).apply { text=title; setPadding(0,0,0,0);setOnClickListener { select(i) } }, LinearLayout.LayoutParams(0,-2,1f))
         }
         select(0)
         root.addView(tabs)
@@ -145,9 +151,9 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                 type = "*/*"; addCategory(Intent.CATEGORY_OPENABLE)
             }, 1)
         }
-        send.setOnClickListener { if(!wifi.running) { command=null; downloading = false; checkPermissionsAndScan() } }
+        send.setOnClickListener { if(!wifi.running && !storage.running) { command=null; downloading = false; checkPermissionsAndScan() } }
         receive.setOnClickListener {
-            if(wifi.running) return@setOnClickListener
+            if(wifi.running || storage.running) return@setOnClickListener
             command=null
             val path = pathInput.text.toString().trim()
             if (path.isEmpty() || path.toByteArray(Charsets.UTF_8).size > 500) {
@@ -167,7 +173,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
     @Deprecated("For compatibility with API 26")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
-        if (resultCode == RESULT_OK && requestCode >= 50) wifi.result(requestCode,data)
+        if (resultCode == RESULT_OK && requestCode in 50..52) wifi.result(requestCode,data)
+        if (resultCode == RESULT_OK && requestCode in 60..61) storage.result(requestCode,data)
         if (requestCode == 1 && resultCode == RESULT_OK) {
             selected = data?.data
             send.isEnabled = selected != null && !busy
@@ -522,6 +529,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         super.onDestroy()
         firmwareSwitcher.close()
         wifi.close()
+        storage.close()
         val session = connection
         connection = null
         if (scanning) session?.scannerCallback?.let {
