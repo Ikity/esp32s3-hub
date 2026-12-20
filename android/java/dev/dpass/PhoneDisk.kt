@@ -81,7 +81,7 @@ internal object PhoneDisk {
             b.position(p+32)
         }
     }
-    fun write(out:RandomAccessFile,root:DiskItem,progress:(Long,Long)->Unit){
+    fun write(out:RandomAccessFile,root:DiskItem,minClusters:Int=66000,progress:(Long,Long)->Unit){
         val items=mutableListOf(root)
         var total=0L
         var cursor=0
@@ -103,7 +103,7 @@ internal object PhoneDisk {
             item.first=if(item.count==0)0 else next
             next+=item.count
         }
-        val clusters=maxOf(66000,next-2+128)
+        val clusters=maxOf(minClusters,next-2+128)
         val fatSectors=(clusters+2+127)/128
         val dataSector=RESERVED+2*fatSectors
         val sectors=dataSector+clusters*spc

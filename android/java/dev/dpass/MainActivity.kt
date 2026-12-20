@@ -174,7 +174,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         if (resultCode == RESULT_OK && requestCode in 50..52) wifi.result(requestCode,data)
-        if (resultCode == RESULT_OK && requestCode in 60..61) storage.result(requestCode,data)
+        if (resultCode == RESULT_OK && requestCode in 60..62) storage.result(requestCode,data)
         if (requestCode == 1 && resultCode == RESULT_OK) {
             selected = data?.data
             send.isEnabled = selected != null && !busy
