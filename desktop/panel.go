@@ -24,7 +24,7 @@ type panel struct {
 	sync.Mutex
 	Ports                     []string
 	Port, Inbox, Share, Error string
-	Started, Saved            bool
+	Started, Saved, Terminal  bool
 	Events                    []string
 }
 
@@ -83,6 +83,7 @@ func controlPanel(inbox, share string) {
 			p.Port = r.PostFormValue("port")
 			p.Inbox = r.PostFormValue("in")
 			p.Share = r.PostFormValue("share")
+			p.Terminal = r.PostFormValue("terminal") == "on"
 			valid := false
 			for _, name := range p.Ports {
 				if p.Port == name {
@@ -91,7 +92,7 @@ func controlPanel(inbox, share string) {
 			}
 			if !valid {
 				p.Error = "Выберите подключённый порт"
-			} else if s, err := newService(p.Inbox, p.Share, r.PostFormValue("password")); err != nil {
+			} else if s, err := newService(p.Inbox, p.Share, r.PostFormValue("password"), p.Terminal); err != nil {
 				p.Error = err.Error()
 			} else {
 				p.Started = true
@@ -116,12 +117,14 @@ main{background:#182735;padding:26px;border-radius:20px}h1{font-size:36px;margin
 small,b{color:#5de1e6}label,pre{color:#b4cad2}pre{white-space:pre-wrap;overflow-wrap:anywhere}
 select,input,button{box-sizing:border-box;font:inherit;width:100%;margin:8px 0 18px;padding:12px;border:0;border-radius:8px}
 input,select{background:#223848;color:white}button{background:#5de1e6;color:#0d1721;font-weight:bold;cursor:pointer}
+input[type=checkbox]{width:auto;margin-right:8px;accent-color:#5de1e6}
 </style>
 <small>ESP32-S3　 /　 BLE + WI-FI</small><h1>DPass Hub</h1>
 <p>Приём файлов USB · LocalSend</p><main>
 {{if .Started}}
 <b>{{.Port}}</b><p>Приём: {{.Inbox}}<br>Доступ с телефона: {{if .Share}}{{.Share}}{{else}}выключен{{end}}</p>
 {{if .Saved}}Пароль доступа к ПК сохранён.{{else}}Без пароля доступны BLE и LocalSend.{{end}}
+<p>Терминал: {{if .Terminal}}<b>подтверждение в консоли DPass</b>{{else}}выключен{{end}}</p>
 <pre>{{range .Events}}{{.}}{{end}}</pre>
 <small>Для смены настроек перезапустите клиент.</small>
 {{else}}
@@ -130,6 +133,8 @@ input,select{background:#223848;color:white}button{background:#5de1e6;color:#0d1
 <label>Пароль для DPass Hub по Wi-Fi<input type="password" name="password" autocomplete="new-password" placeholder="{{if .Saved}}Сохранён • оставьте пустым или задайте новый{{else}}Задайте один раз • без него только BLE и LocalSend{{end}}"></label>
 <label>Папка автоприёма<input name="in" value="{{.Inbox}}" required></label>
 <label>Папка для скачивания на телефон<input name="share" value="{{.Share}}" placeholder="Пусто — доступ выключен"></label>
+<label><input type="checkbox" name="terminal" {{if .Terminal}}checked{{end}}>Терминал • требуется пароль DPass</label>
+<p>Просмотр и подтверждение команд — в консоли DPass.</p>
 <button>Запустить мост</button></form>
 <small>Для HID клиент не требуется. Для BLE содержимое общей папки доступно без ключа.</small>
 {{end}}</main></html>`))

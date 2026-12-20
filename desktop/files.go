@@ -26,6 +26,7 @@ type file struct {
 	token     string
 }
 type service struct {
+	terminal *terminalQueue
 	inbox    string
 	share    *os.Root
 	key      verifier
@@ -147,6 +148,14 @@ func (s *service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.HasPrefix(r.URL.Path, "/pc/") {
 		if !s.key.accepts(r.Header.Get("X-DPass-Key")) {
 			w.WriteHeader(401)
+			return
+		}
+		if r.Method == "POST" && r.URL.Path == "/pc/terminal" {
+			if s.terminal == nil {
+				w.WriteHeader(403)
+				return
+			}
+			s.terminal.mobile(w, r)
 			return
 		}
 		if r.Method == "POST" && r.URL.Path == "/pc/send" {

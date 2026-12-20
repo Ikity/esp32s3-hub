@@ -134,8 +134,13 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                 tab.setTextColor(if (i == index) 0xff0d1721.toInt() else -1)
             }
         }
-        listOf("Wi-Fi","BLE","HID","USB","OTA").forEachIndexed { i,title ->
-            tabs.addView(Button(this).apply { text=title; setPadding(0,0,0,0);setOnClickListener { select(i) } }, LinearLayout.LayoutParams(0,-2,1f))
+        val terminal=TerminalPanel(this,wifi){show(it)}
+        pages.addView(ScrollView(this).apply {addView(terminal.view)})
+        listOf("Wi-Fi","BLE","HID","USB","OTA","Терминал").forEachIndexed { i,title ->
+            tabs.addView(Button(this).apply {
+                text=title;isAllCaps=false;textSize=13f;setPadding(0,0,0,0)
+                setOnClickListener { select(i) }
+            }, LinearLayout.LayoutParams(0,-2,if(i==5)1.9f else 1f))
         }
         select(if(storage.running)3 else 0)
         root.addView(tabs)

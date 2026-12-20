@@ -34,6 +34,7 @@ func main() {
 	inbox := flag.String("in", "Received", "destination directory")
 	share := flag.String("share", "", "folder available for download (optional)")
 	password := flag.String("password", "", "set and remember PC access password")
+	terminal := flag.Bool("terminal", false, "review terminal commands in this console")
 	flag.CommandLine.Parse(cliArgs(os.Args[1:]))
 	if flag.NArg() == 1 && *port != "" && *password == "" {
 		*password = flag.Arg(0)
@@ -41,23 +42,26 @@ func main() {
 		log.Fatal("Usage: DPass COM5 [password] [-in directory] [-share directory]")
 	}
 	if *port == "" {
-		if *password != "" {
-			log.Fatal("Specify -port with -password")
+		if *password != "" || *terminal {
+			log.Fatal("Specify -port with -password or -terminal")
 		}
 		controlPanel(*inbox, *share)
 		return
 	}
-	s, e := newService(*inbox, *share, *password)
+	s, e := newService(*inbox, *share, *password, *terminal)
 	if e != nil {
 		log.Fatal(e)
 	}
 	connect(*port, s)
 }
-func newService(inbox, share, password string) (*service, error) {
+func newService(inbox, share, password string, terminal bool) (*service, error) {
 	if e := os.MkdirAll(inbox, 0700); e != nil {
 		return nil, e
 	}
 	s := &service{inbox: inbox}
+	if terminal {
+		s.terminal = &terminalQueue{}
+	}
 	if share != "" {
 		root, e := os.OpenRoot(share)
 		if e != nil {
@@ -69,6 +73,18 @@ func newService(inbox, share, password string) (*service, error) {
 	if err == nil {
 		s.key, err = configurePassword(path, password)
 	}
+	if err == nil && terminal && len(s.key) == 0 {
+		err = fmt.Errorf("Для терминала нужен пароль DPass")
+	}
+	if err == nil && terminal {
+		for _, f := range []*os.File{os.Stdin, os.Stdout} {
+			info, e := f.Stat()
+			if e != nil || info.Mode()&os.ModeCharDevice == 0 {
+				err = fmt.Errorf("Для подтверждения команд запустите DPass в обычной консоли")
+				break
+			}
+		}
+	}
 	if err != nil {
 		if s.share != nil {
 			s.share.Close()
@@ -78,7 +94,11 @@ func newService(inbox, share, password string) (*service, error) {
 	return s, nil
 }
 func connect(port string, s *service) {
-	fmt.Printf("DPass Hub 0.1.1 | BLE + WiFi | %s\nReceive: %s\n", port, s.inbox)
+	fmt.Printf("DPass Hub 0.4.0 | BLE + WiFi | %s\nReceive: %s\n", port, s.inbox)
+	if s.terminal != nil {
+		log.Print("Terminal: local confirmation required for each command")
+		go s.terminal.console(os.Stdin, os.Stdout)
+	}
 	if len(s.key) == 0 {
 		log.Print("No PC password: BLE and LocalSend only. Set -password to enable /pc/.")
 	}

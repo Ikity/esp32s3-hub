@@ -72,10 +72,10 @@ class WifiPanel(private val a: Activity, private val ready: ()->Boolean,
         val password=key.text.toString()
         access=if(password.isEmpty()) prefs.getString("access","").orEmpty() else
             Base64.encodeToString(MessageDigest.getInstance("SHA-256").digest(password.toByteArray()),Base64.NO_WRAP)
-        if(access.isEmpty()){status("Укажите пароль доступа к ПК");return false}
+        if(access.isEmpty()){status("Укажите пароль доступа к ПК на вкладке Wi-Fi");return false}
         return true
     }
-    private fun job(task:()->String){
+    private fun job(onFinish:()->Unit={},task:()->String){
         if(!checkReady())return
         running=true;cancelled=false;key.isEnabled=false
         a.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -85,6 +85,7 @@ class WifiPanel(private val a: Activity, private val ready: ()->Boolean,
             finally { active?.disconnect();active=null }
             a.runOnUiThread{
                 running=false;key.isEnabled=true
+                onFinish()
                 a.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                 status(msg)
             }
@@ -120,6 +121,34 @@ class WifiPanel(private val a: Activity, private val ready: ()->Boolean,
             prefs.edit().putString("access",access).apply()
             a.runOnUiThread { key.text.clear();key.hint="Пароль сохранён • введите для замены" }
         }
+    }
+    fun terminalJob(onFinish:()->Unit,task:()->String):Boolean{
+        if(running)return false
+        job(onFinish,task)
+        return running
+    }
+    fun terminalRequest(request:JSONObject):JSONObject{
+        check(!cancelled){"Отменено"}
+        val data=request.toString().toByteArray()
+        val c=pc("terminal")
+        try{
+            c.requestMethod="POST"
+            c.readTimeout=10000
+            c.doOutput=true
+            c.setRequestProperty("Content-Type","application/json")
+            c.setFixedLengthStreamingMode(data.size)
+            c.outputStream.use{it.write(data)}
+            when(c.responseCode){
+                400->error("Команда должна быть одной строкой до 4096 байт")
+                403->error("Включите терминал в DPass на ПК: -terminal")
+                404->error("Задание не найдено. Проверьте версию DPass на ПК")
+                409->error("На ПК уже есть активный запрос")
+                422->error("Выберите оболочку для ОС компьютера")
+                503->error("Консоль DPass недоступна")
+            }
+            c.verify()
+            return JSONObject(c.inputStream.bufferedReader().use{it.readText()})
+        }finally{c.disconnect()}
     }
     private fun path(name:String)=if(folder.isEmpty())name else "$folder/$name"
     private fun browse(dir:String)=job{
