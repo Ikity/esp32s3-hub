@@ -94,9 +94,9 @@ func newService(inbox, share, password string, terminal bool) (*service, error) 
 	return s, nil
 }
 func connect(port string, s *service) {
-	fmt.Printf("DPass Hub 0.4.0 | BLE + WiFi | %s\nReceive: %s\n", port, s.inbox)
+	fmt.Printf("DPass Hub 0.5.3 | BLE + WiFi | %s\nReceive: %s\n", port, s.inbox)
 	if s.terminal != nil {
-		log.Print("Terminal: local confirmation required for each command")
+		log.Print("Terminal: instant status queries; shell commands require local confirmation")
 		go s.terminal.console(os.Stdin, os.Stdout)
 	}
 	if len(s.key) == 0 {

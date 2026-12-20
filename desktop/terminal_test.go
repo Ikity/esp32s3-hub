@@ -43,6 +43,16 @@ func TestCommandReview(t *testing.T) {
 	var review bytes.Buffer
 	q := &terminalQueue{out: &review}
 	s.terminal = q
+	request("submit", "", "bad", ":time", 401)
+	for _, query := range []string{":time", ":uptime", ":space", ":cpu"} {
+		got := request("submit", "", "pw", query, 200)
+		if got["state"] != "done" || got["bytes"] == "" || q.job != nil || review.Len() != 0 {
+			t.Fatal("expected a direct status response", got)
+		}
+	}
+	if _, ok := quickInfo(shell, ":time && echo other"); ok {
+		t.Fatal("quick query accepted extra input")
+	}
 	request("submit", "", "bad", "echo test", 401)
 	request("submit", "", "pw", "echo a\necho b", 400)
 	req := request("submit", "", "pw", "echo test", 200)

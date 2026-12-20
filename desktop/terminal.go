@@ -18,8 +18,8 @@ import (
 	"unicode/utf8"
 )
 
-// Only the console reader can approve an immutable request. The USB API
-// accepts submissions, output reads and cancellation, never approval.
+// Only the console reader can approve shell requests. Fixed status queries
+// do not create a shell job.
 type terminalQueue struct {
 	sync.Mutex
 	job *terminalJob
@@ -181,6 +181,13 @@ func (q *terminalQueue) mobile(w http.ResponseWriter, r *http.Request) {
 		if !supportedShell(req.Shell) {
 			q.Unlock()
 			w.WriteHeader(422)
+			return
+		}
+		if value, ok := quickInfo(req.Shell, req.Line); ok {
+			q.Unlock()
+			w.Header().Set("Cache-Control", "no-store")
+			jsonOut(w, map[string]any{"id": "", "state": "done", "exit": 0,
+				"bytes": []byte(value + "\n"), "more": false, "truncated": false})
 			return
 		}
 		if q.job != nil && q.job.active() {

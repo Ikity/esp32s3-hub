@@ -2,12 +2,28 @@ package main
 
 import (
 	"context"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"syscall"
 
 	"golang.org/x/sys/windows"
 )
+
+func systemUptime() string { return uptimeText(windows.DurationSinceBoot()) }
+
+func homeSpace() (free, total uint64, err error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return 0, 0, err
+	}
+	path, err := windows.UTF16PtrFromString(home)
+	if err != nil {
+		return 0, 0, err
+	}
+	err = windows.GetDiskFreeSpaceEx(path, &free, &total, nil)
+	return
+}
 
 func shellCommand(ctx context.Context, shell, line string) *exec.Cmd {
 	system, err := windows.GetSystemDirectory()

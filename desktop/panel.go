@@ -124,7 +124,7 @@ input[type=checkbox]{width:auto;margin-right:8px;accent-color:#5de1e6}
 {{if .Started}}
 <b>{{.Port}}</b><p>Приём: {{.Inbox}}<br>Доступ с телефона: {{if .Share}}{{.Share}}{{else}}выключен{{end}}</p>
 {{if .Saved}}Пароль доступа к ПК сохранён.{{else}}Без пароля доступны BLE и LocalSend.{{end}}
-<p>Терминал: {{if .Terminal}}<b>подтверждение в консоли DPass</b>{{else}}выключен{{end}}</p>
+<p>Терминал: {{if .Terminal}}<b>быстрые запросы и команды с подтверждением</b>{{else}}выключен{{end}}</p>
 <pre>{{range .Events}}{{.}}{{end}}</pre>
 <small>Для смены настроек перезапустите клиент.</small>
 {{else}}
@@ -134,7 +134,7 @@ input[type=checkbox]{width:auto;margin-right:8px;accent-color:#5de1e6}
 <label>Папка автоприёма<input name="in" value="{{.Inbox}}" required></label>
 <label>Папка для скачивания на телефон<input name="share" value="{{.Share}}" placeholder="Пусто — доступ выключен"></label>
 <label><input type="checkbox" name="terminal" {{if .Terminal}}checked{{end}}>Терминал • требуется пароль DPass</label>
-<p>Просмотр и подтверждение команд — в консоли DPass.</p>
+<p>Быстрые показатели доступны сразу, команды оболочки подтверждаются в консоли DPass.</p>
 <button>Запустить мост</button></form>
 <small>Для HID клиент не требуется. Для BLE содержимое общей папки доступно без ключа.</small>
 {{end}}</main></html>`))

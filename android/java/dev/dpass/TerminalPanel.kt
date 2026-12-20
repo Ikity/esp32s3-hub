@@ -74,13 +74,21 @@ class TerminalPanel(private val a:Activity,private val wifi:WifiPanel,private va
     }
     init{
         view.addView(TextView(a).apply{
-            text="DPass-Link • пароль на вкладке Wi-Fi\nНа ПК: DPass.exe COM5 -terminal\nПодтвердите команду в консоли ПК: y + Enter."
+            text="DPass-Link • пароль на вкладке Wi-Fi\nНа ПК: DPass.exe COM5 -terminal\nБыстрые показатели — сразу. Для команд оболочки: y + Enter на ПК."
         })
         val names=defaults.keys.toList()
         shell.adapter=ArrayAdapter(a,android.R.layout.simple_spinner_dropdown_item,names)
         shell.setSelection(names.indexOf(prefs.getString("shell","PowerShell")).coerceAtLeast(0))
         view.addView(shell)
         controls+=shell
+        controls+=button(row(),"Быстрые показатели • без подтверждения"){
+            val queries=linkedMapOf("Дата и время" to ":time","Время работы" to ":uptime",
+                "Свободное место на домашнем диске" to ":space","Число логических процессоров" to ":cpu")
+            AlertDialog.Builder(a).setTitle("Запросить с ПК")
+                .setItems(queries.keys.toTypedArray()){_,index->
+                    run(queries.values.elementAt(index))
+                }.setNegativeButton("Отмена",null).show()
+        }
         view.addView(command)
         controls+=command
         val presets=row()
@@ -141,9 +149,9 @@ class TerminalPanel(private val a:Activity,private val wifi:WifiPanel,private va
                 status("Сохранено в «Мои» • $mode")
             }.show()
     }
-    private fun run(){
+    private fun run(quick:String?=null){
         val mode=shell.selectedItem.toString()
-        val line=command.text.toString().trim()
+        val line=quick?:command.text.toString().trim()
         if(line.isEmpty() || line.toByteArray().size>4096){status("Введите команду до 4096 байт");return}
         if(wifi.running){status("Дождитесь окончания операции");return}
         cancel=false
