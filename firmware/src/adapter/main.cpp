@@ -16,6 +16,8 @@ static QueueHandle_t commands;
 static SettingsBuffer assembly;
 static bool station=false,linked=false;
 static uint32_t started;
+static uint32_t lastStationCheck,lastRetry,linkLosses;
+static bool wasOnline;
 static IPAddress address;
 static AdapterCommand saved={};
 static const char *lastUsb=nullptr;
@@ -24,11 +26,18 @@ static uint32_t webStart=0;
 static bool delayed=false;
 
 static void refreshStatus(){
+    static uint32_t updated;
     const char *usb=adapterUSBStatus();
-    if(lastUsb && !strcmp(usb,lastUsb))return;
+    if(lastUsb && !strcmp(usb,lastUsb) && (!station || uint32_t(millis()-updated)<1000))return;
+    updated=millis();
     lastUsb=usb;
-    char msg[32];
-    snprintf(msg,sizeof(msg),"%s|%c",lastMessage,usb[0]);
+    char msg[256];
+    int used=snprintf(msg,sizeof(msg),"%s|%c",lastMessage,usb[0]);
+    if(station){
+        used+=snprintf(msg+used,sizeof(msg)-used,"|RSSI %d dBm  Wi-Fi loss %lu\n",
+            linked?int(WiFi.RSSI()):0,(unsigned long)linkLosses);
+        ethernetStats(msg+used,sizeof(msg)-used);
+    }
     state->setValue(msg);
 }
 static void report(const char *text){
@@ -76,7 +85,7 @@ static void bleStart(){
     // A nonempty encrypted read completes pairing before any password bytes.
     config->setValue("1");
     config->setCallbacks(&control);
-    state=svc->createCharacteristic(stateId,NIMBLE_PROPERTY::READ,48);
+    state=svc->createCharacteristic(stateId,NIMBLE_PROPERTY::READ,256);
     report("BOOT");
     svc->start();
     auto adv=NimBLEDevice::getAdvertising();
@@ -114,19 +123,30 @@ static void apply(const AdapterCommand &cmd){
     // ESP-IDF requires modem sleep for Wi-Fi / Bluetooth coexistence.
     WiFi.setSleep(true);
     WiFi.begin(saved.ssid,saved.password);
-    started=millis();
+    started=lastRetry=millis();
+    wasOnline=false;
     station=true;
     report("CONNECTING");
 }
 static void maintain(){
+    if(linked)serviceEthernet();
+    if(uint32_t(millis()-lastStationCheck)<500)return;
+    lastStationCheck=millis();
     auto ip=WiFi.localIP();
     bool up=WiFi.status()==WL_CONNECTED && uint32_t(ip)!=0;
     if(linked && (!up || ip!=address)){
-        stopEthernet();linked=false;started=millis();report("CONNECTING");
+        ++linkLosses;
+        stopEthernet();linked=false;started=lastRetry=millis();report("CONNECTING");
     }
     if(linked)return;
     if(!up){
-        if(uint32_t(millis()-started)>60000){
+        if(wasOnline){
+            // Some disconnect reasons are not retried by Arduino WiFi.
+            if(WiFi.status()!=WL_CONNECTED && uint32_t(millis()-lastRetry)>=15000){
+                lastRetry=millis();
+                WiFi.reconnect();
+            }
+        }else if(uint32_t(millis()-started)>60000){
             stopStation();
             report("WIFI FAILED");
         }
@@ -139,7 +159,7 @@ static void maintain(){
         stopStation();report("USB FAILED");return;
     }
     address=ip;
-    linked=true;
+    linked=wasOnline=true;
     String status="IP "+ip.toString();
     report(status.c_str());
 }
@@ -156,7 +176,7 @@ static void setupFallback(){
     web.on("/",HTTP_GET,[](){
         if(!webAccess())return;
         String page=F("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-          "<title>DP-NET 0.5.1</title><h2>DP-NET 0.5.1</h2>USB: ");
+          "<title>DP-NET 0.5.2</title><h2>DP-NET 0.5.2</h2>USB: ");
         page+=adapterUSBStatus();
         page+=F("<p>RNDIS — ПК запросил параметры адаптера. USB — устройство настроено, запросов RNDIS пока нет. "
           "WAIT — нет конфигурации USB. FAIL — USB не запущен.</p>"

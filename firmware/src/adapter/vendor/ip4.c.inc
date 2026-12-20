@@ -386,8 +386,10 @@ ip4_forward(struct pbuf *p, struct ip_hdr *iphdr, struct netif *inp)
   /* If the output netif uses NAPT, we will not perform NAPT forwarding (because NAPT netif will not search the NAPT table on ip4_input) */
   if (!adapter_inside || (inp != adapter_inside && netif != adapter_inside)) return;
   if (netif != adapter_inside) {
-    if (ip_napt_forward(p, iphdr, inp, netif) != ERR_OK)
+    if (ip_napt_forward(p, iphdr, inp, netif) != ERR_OK) {
+      adapter_forward_result(1,ERR_RTE);
       return;
+    }
   }
 #endif
 #endif /* ESP_LWIP */
@@ -430,14 +432,15 @@ ip4_forward(struct pbuf *p, struct ip_hdr *iphdr, struct netif *inp)
   {
       struct pbuf *q = pbuf_clone(PBUF_LINK, PBUF_RAM, p);
       if (q != NULL) {
-          netif->output(netif, q, ip4_current_dest_addr());
+          adapter_forward_result(inp == adapter_inside, netif->output(netif, q, ip4_current_dest_addr()));
           pbuf_free(q);
       } else {
+          adapter_forward_result(inp == adapter_inside, ERR_MEM);
           MIB2_STATS_INC(mib2.ipinaddrerrors);
           MIB2_STATS_INC(mib2.ipindiscards);
       }
   } else {
-    netif->output(netif, p, ip4_current_dest_addr());
+    adapter_forward_result(inp == adapter_inside, netif->output(netif, p, ip4_current_dest_addr()));
   }
 #else
   netif->output(netif, p, ip4_current_dest_addr());

@@ -108,25 +108,56 @@ CFG_TUD_MEM_SECTION CFG_TUSB_MEM_ALIGN tu_static union
 CFG_TUD_MEM_SECTION tu_static netd_interface_t _netd_itf;
 
 tu_static bool can_xmit;
+static bool retry_out, retry_in;
+static uint16_t retry_len;
+static uint8_t *pending_report;
+static uint16_t report_len;
+extern void adapter_usb_error(void);
+extern void adapter_tx_done(bool success);
+extern void adapter_tx_poll(void *);
+extern void adapter_rx_blocked(bool);
 
 void tud_network_recv_renew(void)
 {
-  usbd_edpt_xfer(0, _netd_itf.ep_out, received, sizeof(received));
+  retry_out = !usbd_edpt_xfer(0, _netd_itf.ep_out, received, sizeof(received));
+  adapter_rx_blocked(retry_out);
+  if (retry_out) adapter_usb_error();
 }
 
 static void do_in_xfer(uint8_t *buf, uint16_t len)
 {
   can_xmit = false;
-  usbd_edpt_xfer(0, _netd_itf.ep_in, buf, len);
+  retry_len = len;
+  retry_in = !usbd_edpt_xfer(0, _netd_itf.ep_in, buf, len);
+  if (retry_in) adapter_usb_error();
+}
+
+// Only called from the TinyUSB task. Retry rejected submissions, never
+// resubmit data after a transfer with an unknown completion status.
+void netd_service(void)
+{
+  if (!_netd_itf.ep_out || !_netd_itf.ep_in) return;
+  if (usbd_edpt_ready(0, _netd_itf.ep_out)) tud_network_recv_renew();
+  if (retry_in && usbd_edpt_ready(0, _netd_itf.ep_in))
+    do_in_xfer(retry_len ? transmitted : NULL, retry_len);
+  if (pending_report && usbd_edpt_ready(0, _netd_itf.ep_notif))
+    netd_report(pending_report, report_len);
+  if (can_xmit) adapter_tx_poll(NULL);
 }
 
 void netd_report(uint8_t *buf, uint16_t len)
 {
   uint8_t const rhport = 0;
 
-  // skip if previous report not yet acknowledged by host
-  if ( usbd_edpt_busy(rhport, _netd_itf.ep_notif) ) return;
-  usbd_edpt_xfer(rhport, _netd_itf.ep_notif, buf, len);
+  // RNDIS uses a static RESPONSE_AVAILABLE notification, including for
+  // Windows keepalive replies. Do not lose one while the endpoint is busy.
+  if (!_netd_itf.ecm_mode) {
+    pending_report = buf;
+    report_len = len;
+  }
+  if (!usbd_edpt_ready(rhport, _netd_itf.ep_notif)) return;
+  if (usbd_edpt_xfer(rhport, _netd_itf.ep_notif, buf, len)) pending_report = NULL;
+  else adapter_usb_error();
 }
 
 //--------------------------------------------------------------------+
@@ -135,6 +166,9 @@ void netd_report(uint8_t *buf, uint16_t len)
 void netd_init(void)
 {
   can_xmit = false;
+  retry_in = retry_out = false;
+  pending_report = NULL;
+  adapter_rx_blocked(false);
   tu_memclr(&_netd_itf, sizeof(_netd_itf));
 }
 
@@ -322,6 +356,7 @@ bool netd_control_xfer_cb (uint8_t rhport, uint8_t stage, tusb_control_request_t
             rndis_generic_msg_t *rndis_msg = (rndis_generic_msg_t *) ((void*) notify.rndis_buf);
             uint32_t msglen = tu_le32toh(rndis_msg->MessageLength);
             TU_ASSERT(msglen <= sizeof(notify.rndis_buf));
+            pending_report = NULL;
             tud_control_xfer(rhport, request, notify.rndis_buf, (uint16_t) msglen);
           }
           else
@@ -386,12 +421,13 @@ static void handle_incoming_packet(uint32_t len)
 bool netd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_t xferred_bytes)
 {
   (void) rhport;
-  (void) result;
+  if (result != XFER_RESULT_SUCCESS) adapter_usb_error();
 
   /* new packet received */
   if ( ep_addr == _netd_itf.ep_out )
   {
-    handle_incoming_packet(xferred_bytes);
+    if (result == XFER_RESULT_SUCCESS) handle_incoming_packet(xferred_bytes);
+    else tud_network_recv_renew();
   }
 
   /* data transmission finished */
@@ -399,7 +435,7 @@ bool netd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_
   {
     /* TinyUSB requires the class driver to implement ZLP (since ZLP usage is class-specific) */
 
-    if ( xferred_bytes && (0 == (xferred_bytes % CFG_TUD_NET_ENDPOINT_SIZE)) )
+    if ( result == XFER_RESULT_SUCCESS && xferred_bytes && (0 == (xferred_bytes % CFG_TUD_NET_ENDPOINT_SIZE)) )
     {
       do_in_xfer(NULL, 0); /* a ZLP is needed */
     }
@@ -407,7 +443,7 @@ bool netd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_
     {
       /* we're finally finished */
       can_xmit = true;
-      extern void adapter_tx_poll(void *);
+      adapter_tx_done(result == XFER_RESULT_SUCCESS);
       adapter_tx_poll(NULL);
     }
   }
@@ -416,6 +452,8 @@ bool netd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_
   {
     if (sizeof(notify.ecm_buf.header) == xferred_bytes) ecm_report(false);
   }
+  if (pending_report && ep_addr == _netd_itf.ep_notif)
+    netd_report(pending_report, report_len);
 
   return true;
 }

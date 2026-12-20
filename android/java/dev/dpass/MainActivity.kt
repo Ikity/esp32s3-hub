@@ -408,7 +408,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             if(c.uuid!=netState)return
             val raw=value?.toString(Charsets.UTF_8).orEmpty()
             val s=raw.substringBefore('|')
-            val usb=when(raw.substringAfter('|',"")){
+            val usb=when(raw.substringAfter('|',"").substringBefore('|')){
                 "R"->" • RNDIS: запросы ПК получены"
                 "U"->" • USB: ПК подключён, нет запросов RNDIS"
                 "W"->" • USB: ожидание ПК"
@@ -428,7 +428,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                 "NO CONFIG"->"После RESET передайте настройки роутера"
                 else->if(s.startsWith("IP "))"Роутер: ${s.drop(3)}" else "DP-NET: $s"
             }
-            finishTransfer(msg+usb,session)
+            val diagnostics=raw.substringAfter('|',"").substringAfter('|',"")
+            finishTransfer(msg+usb,session,diagnostics)
         }
         override fun onCharacteristicRead(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray,status:Int)=read(g,c,value,status)
         @Deprecated("API 26–32")
@@ -492,7 +493,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
 
         @Suppress("MissingPermission")
         override fun onMtuChanged(g: BluetoothGatt, value: Int, status: Int) {
-            if (connection !== session || session.workerStarted) return
+            if (connection !== session || session.workerStarted || command!=null) return
             if (status == BluetoothGatt.GATT_SUCCESS) session.mtu = value
             enableNotifications(g)
         }
@@ -684,11 +685,11 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
     }
 
     @Suppress("MissingPermission")
-    private fun finishTransfer(message: String, session: Connection? = connection): Unit = runOnUiThread {
+    private fun finishTransfer(message: String, session: Connection? = connection,diagnostics:String=""): Unit = runOnUiThread {
         if (stopped || connection !== session) return@runOnUiThread
         stopped = true; busy = false
         routerData?.fill(0);routerData=null
-        if(command?.startsWith("NET:")==true)ethernet.report(message)
+        if(command?.startsWith("NET:")==true)ethernet.report(if(diagnostics.isEmpty())message else "$message\n$diagnostics")
         connection = null // Ignore late callbacks BEFORE disconnect/close.
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         session?.events?.offer(Event("disconnect"))

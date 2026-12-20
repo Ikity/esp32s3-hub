@@ -17,13 +17,13 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
         hint="Пароль WPA2";isSingleLine=true;isSaveEnabled=false
         inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
     }
-    private val state=TextView(a).apply{textSize=16f;setPadding(0,20,0,20)}
+    private val state=TextView(a).apply{textSize=16f;setPadding(0,20,0,20);setTextIsSelectable(true)}
     private fun button(label:String,action:()->Unit){
         view.addView(Button(a).apply{text=label;isAllCaps=false;setOnClickListener{action()}})
     }
     init{
         view.addView(TextView(a).apply{
-            text="USB Ethernet • RNDIS\nПосле обновления прошивки 0.5.1 ПК должен увидеть адаптер ещё до подключения к Wi-Fi. При раздаче с телефона выберите 2,4 ГГц и WPA2."
+            text="USB Ethernet • RNDIS\nПри раздаче с телефона выберите 2,4 ГГц и WPA2. Для счётчиков пакетов обновите USB Ethernet через OTA до 0.5.2."
         })
         view.addView(network);view.addView(password)
         button("Передать сеть и подключить"){
@@ -38,7 +38,7 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
             }
         }
         view.addView(state)
-        button("Проверить состояние"){send("STATUS",null)}
+        button("Проверить состояние и счётчики"){send("STATUS",null)}
         button("Включить адаптер"){send("START",null)}
         button("Выключить адаптер"){send("OFF",null)}
         button("Включить OTA"){send("SHOW",null)}

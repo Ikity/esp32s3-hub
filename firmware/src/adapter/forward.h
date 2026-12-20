@@ -10,3 +10,5 @@
 #define IP_PORTMAP_MAX 1
 #define IP_NAPT_TIMEOUT_MS_UDP 30000
 extern struct netif *adapter_inside;
+void adapter_forward_result(int outbound,int error);
+void adapter_nat_count(uint32_t n);

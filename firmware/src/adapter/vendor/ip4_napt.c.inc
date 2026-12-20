@@ -98,6 +98,7 @@ struct ip_portmap_entry {
 static u16_t napt_list = NO_IDX, napt_list_last = NO_IDX, napt_free = 0;
 static u8_t ip_portmap_max = 0;
 static uint16_t ip_napt_max = 0;
+static uint16_t active_mappings;
 
 static struct ip_napt_entry *ip_napt_table = NULL;
 static struct ip_portmap_entry *ip_portmap_table = NULL;
@@ -168,6 +169,8 @@ napt_debug_print(void)
 static void
 ip_napt_deinit(void)
 {
+  active_mappings=0;
+  adapter_nat_count(0);
   napt_list = NO_IDX;
   napt_list_last = NO_IDX;
   napt_free = 0;
@@ -317,6 +320,7 @@ ip_napt_insert(struct ip_napt_entry *t)
 {
   u16_t ti = t - ip_napt_table;
   assert(ti == napt_free);
+  adapter_nat_count(++active_mappings);
   napt_free = t->next;
   t->prev = NO_IDX;
   t->next = napt_list;
@@ -347,6 +351,7 @@ ip_napt_insert(struct ip_napt_entry *t)
 static void
 ip_napt_free(struct ip_napt_entry *t)
 {
+  adapter_nat_count(--active_mappings);
   u16_t ti = t - ip_napt_table;
   if (ti == napt_list)
     napt_list = t->next;
