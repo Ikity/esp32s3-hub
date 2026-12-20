@@ -18,15 +18,31 @@ static bool station=false,linked=false;
 static uint32_t started;
 static IPAddress address;
 static AdapterCommand saved={};
+static const char *lastUsb=nullptr;
+static char lastMessage[24];
+static uint32_t webStart=0;
+static bool delayed=false;
 
-static void report(const char *text){state->setValue(text);}
+static void refreshStatus(){
+    const char *usb=adapterUSBStatus();
+    if(lastUsb && !strcmp(usb,lastUsb))return;
+    lastUsb=usb;
+    char msg[32];
+    snprintf(msg,sizeof(msg),"%s|%c",lastMessage,usb[0]);
+    state->setValue(msg);
+}
+static void report(const char *text){
+    snprintf(lastMessage,sizeof(lastMessage),"%s",text);
+    lastUsb=nullptr;
+    refreshStatus();
+}
 
 class Control:public NimBLECharacteristicCallbacks {
     void onWrite(NimBLECharacteristic *c,NimBLEConnInfo &info) override {
         std::string v=c->getValue();
         AdapterCommand cmd={};
         if(c->getUUID()==NimBLEUUID(settings)){
-            c->setValue("");
+            c->setValue("1");
             if(!info.isEncrypted() || !assembly.append((const uint8_t*)v.data(),v.size(),cmd))return;
         }else if(v=="SHOW")cmd.mode='V';
         else if(v=="ON")cmd.mode='H';
@@ -57,7 +73,8 @@ static void bleStart(){
     svc->createCharacteristic(AP_CONTROL,NIMBLE_PROPERTY::WRITE)->setCallbacks(&control);
     auto config=svc->createCharacteristic(settings,NIMBLE_PROPERTY::READ|NIMBLE_PROPERTY::READ_ENC|
         NIMBLE_PROPERTY::WRITE|NIMBLE_PROPERTY::WRITE_ENC,20);
-    config->setValue("");
+    // A nonempty encrypted read completes pairing before any password bytes.
+    config->setValue("1");
     config->setCallbacks(&control);
     state=svc->createCharacteristic(stateId,NIMBLE_PROPERTY::READ,48);
     report("BOOT");
@@ -82,6 +99,7 @@ static void recovery(bool hidden){
     report(radio.enabled()?(hidden?"HIDDEN":"OTA"):"AP FAILED");
 }
 static void apply(const AdapterCommand &cmd){
+    delayed=false;
     if(cmd.mode=='H'||cmd.mode=='V'){recovery(cmd.mode=='H');return;}
     stopStation();
     radio.command("OFF");
@@ -93,7 +111,8 @@ static void apply(const AdapterCommand &cmd){
     WiFi.persistent(false);
     WiFi.mode(WIFI_STA);
     WiFi.setAutoReconnect(true);
-    WiFi.setSleep(false);
+    // ESP-IDF requires modem sleep for Wi-Fi / Bluetooth coexistence.
+    WiFi.setSleep(true);
     WiFi.begin(saved.ssid,saved.password);
     started=millis();
     station=true;
@@ -107,7 +126,7 @@ static void maintain(){
     }
     if(linked)return;
     if(!up){
-        if(uint32_t(millis()-started)>30000){
+        if(uint32_t(millis()-started)>60000){
             stopStation();
             report("WIFI FAILED");
         }
@@ -124,21 +143,73 @@ static void maintain(){
     String status="IP "+ip.toString();
     report(status.c_str());
 }
+static bool webAccess(){
+    if(!web.authenticate("admin","DPassUpdate-32")){
+        web.requestAuthentication();
+        return false;
+    }
+    radio.touch();
+    web.sendHeader("Cache-Control","no-store");
+    return true;
+}
+static void setupFallback(){
+    web.on("/",HTTP_GET,[](){
+        if(!webAccess())return;
+        String page=F("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
+          "<title>DP-NET 0.5.1</title><h2>DP-NET 0.5.1</h2>USB: ");
+        page+=adapterUSBStatus();
+        page+=F("<p>RNDIS — ПК запросил параметры адаптера. USB — устройство настроено, запросов RNDIS пока нет. "
+          "WAIT — нет конфигурации USB. FAIL — USB не запущен.</p>"
+          "<h3>Подключение без BLE</h3>"
+          "<form action='/network' method='post' autocomplete='off'>"
+          "<input name='ssid' required placeholder='SSID 2,4 ГГц'><br>"
+          "<input type='password' name='password' minlength='8' required placeholder='Пароль WPA2'><br>"
+          "<button>Подключить через 20 секунд</button></form>"
+          "<p>Если интернет раздаёт этот же телефон, включите раздачу после отправки формы.</p>"
+          "<a href='/update'>Обновить прошивку (OTA)</a>");
+        web.send(200,"text/html; charset=utf-8",page);
+    });
+    web.on("/network",HTTP_POST,[](){
+        if(!webAccess())return;
+        if(ota.busy()){web.send(409);return;}
+        String ssid=web.arg("ssid"),pw=web.arg("password");
+        if(!ssid.length() || ssid.length()>32 || pw.length()<8 || pw.length()>63){
+            web.send(400,"text/plain; charset=utf-8","SSID: 1–32 байта, пароль: 8–63 байта.");
+            return;
+        }
+        saved={};saved.mode='S';
+        ssid.toCharArray(saved.ssid,sizeof(saved.ssid));
+        pw.toCharArray(saved.password,sizeof(saved.password));
+        web.sendHeader("Connection","close");
+        web.send(200,"text/plain; charset=utf-8","Параметры приняты. Включите раздачу 2,4 ГГц сейчас. Через 20 секунд плата начнёт подключение. Для возврата к OTA нажмите RESET.");
+        webStart=millis();delayed=true;report("DELAY");
+    });
+}
 void setup(){
     commands=xQueueCreate(1,sizeof(AdapterCommand));
     WiFi.persistent(false);
     ota.begin(web,radio);
+    setupFallback();
     // Recovery must work even without BLE, credentials, router or a USB driver.
     radio.command("SHOW");
     radio.poll(web,false);
     bleStart();
+    // Keep an OTA recovery path if a previous boot crashed in the USB stack.
+    auto reason=esp_reset_reason();
+    if(reason!=ESP_RST_PANIC && reason!=ESP_RST_INT_WDT && reason!=ESP_RST_TASK_WDT && reason!=ESP_RST_WDT)
+        beginAdapterUSB();
     report(radio.enabled()?"OTA":"AP FAILED");
 }
 void loop(){
     ota.tick();
     if(radio.enabled())web.handleClient();
+    refreshStatus();
+    if(ota.busy())delayed=false;
     AdapterCommand cmd;
     if(xQueueReceive(commands,&cmd,0)==pdTRUE && !ota.busy())apply(cmd);
+    if(delayed && uint32_t(millis()-webStart)>=20000){
+        cmd={};cmd.mode='R';apply(cmd);
+    }
     if(station)maintain();
     else if(radio.enabled()){
         radio.poll(web,ota.busy());

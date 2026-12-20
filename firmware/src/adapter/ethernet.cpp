@@ -18,6 +18,7 @@ static uint8_t router[4],resolver[4];
 static std::atomic<bool> active(false);
 static SemaphoreHandle_t synced;
 static bool usbStarted;
+static std::atomic<bool> queried(false);
 static char serialNumber[20];
 uint8_t tud_network_mac_address[6];
 
@@ -36,7 +37,14 @@ extern "C" uint16_t tud_network_xmit_cb(uint8_t *dst,void *src,uint16_t size){
     memcpy(dst,src,size);
     return size;
 }
-extern "C" void tud_network_init_cb(void){}
+extern "C" void tud_network_init_cb(void){queried=false;}
+extern "C" bool adapter_link_up(){return active.load();}
+extern "C" void adapter_rndis_query(){queried=true;}
+const char *adapterUSBStatus(){
+    if(!usbStarted)return "FAIL";
+    if(!tud_mounted())return "WAIT";
+    return queried?"RNDIS":"USB";
+}
 extern "C" bool tud_network_recv_cb(const uint8_t *data,uint16_t len){
     if(!active || len<14 || len>1514)return false;
     if(data[12]!=8 || (data[13]!=0 && data[13]!=6))return false;
@@ -135,35 +143,43 @@ static void configure(void *on){
     }else removeInterface();
     xSemaphoreGive(synced);
 }
+bool beginAdapterUSB(){
+    if(usbStarted)return true;
+    uint64_t mac=ESP.getEfuseMac();
+    memcpy(tud_network_mac_address,&mac,6);
+    tud_network_mac_address[0]=(tud_network_mac_address[0]&0xfc)|2;
+    snprintf(serialNumber,sizeof(serialNumber),"NET%012llX",mac);
+    USB.PID(ARDUINO_USB_PID);
+    USB.usbClass(0xef);USB.usbSubClass(2);USB.usbProtocol(1);
+    USB.usbVersion(0x0200);
+    if(tinyusb_enable_interface(USB_INTERFACE_CUSTOM,TUD_RNDIS_DESC_LEN,descriptors)!=ESP_OK)return false;
+    usbStarted=USB.begin();
+    return usbStarted;
+}
+// Force a new media-state query and DHCP negotiation on link changes.
+static void reenumerate(){
+    tud_disconnect();
+    queried=false;
+    delay(350);
+    tud_connect();
+}
 void stopEthernet(){
     if(!active.exchange(false))return;
-    if(usbStarted)tud_disconnect();
     while(tcpip_callback(configure,nullptr)!=ERR_OK)delay(5);
     xSemaphoreTake(synced,portMAX_DELAY);
     xQueueReset(tx);
+    reenumerate();
 }
 bool startEthernet(IPAddress gateway,IPAddress dns){
     if(active)return true;
+    if(!beginAdapterUSB())return false;
     if(!synced)synced=xSemaphoreCreateBinary();
     if(!tx)tx=xQueueCreate(8,sizeof(Frame));
     if(!tx || !synced)return false;
     for(int i=0;i<4;i++){router[i]=gateway[i];resolver[i]=dns[i];}
-    uint64_t mac=ESP.getEfuseMac();
-    memcpy(tud_network_mac_address,&mac,6);
-    tud_network_mac_address[0]=(tud_network_mac_address[0]&0xfc)|2;
     if(tcpip_callback(configure,&usbNet)!=ERR_OK)return false;
     xSemaphoreTake(synced,portMAX_DELAY);
     if(!active)return false;
-    if(!usbStarted){
-        snprintf(serialNumber,sizeof(serialNumber),"NET%012llX",mac);
-        // Avoid reusing the Arduino CDC / MSC driver association on Windows.
-        USB.PID(ARDUINO_USB_PID);
-        USB.usbClass(0xef);USB.usbSubClass(2);USB.usbProtocol(1);
-        USB.usbVersion(0x0200);
-        if(tinyusb_enable_interface(USB_INTERFACE_CUSTOM,TUD_RNDIS_DESC_LEN,descriptors)!=ESP_OK || !USB.begin()){
-            stopEthernet();return false;
-        }
-        usbStarted=true;
-    }else tud_connect();
+    reenumerate();
     return true;
 }

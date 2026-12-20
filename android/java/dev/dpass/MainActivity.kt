@@ -71,6 +71,9 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         var mtu = 23
         var sequence = 0
         var sentSettings=0
+        var retries=0
+        @Volatile var stage="подключение"
+        @Volatile var statusOnly=false
         @Volatile var workerStarted = false
         var notificationsRequested = false
         var scannerCallback: ScanCallback? = null
@@ -300,12 +303,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             if (command==null && !DPassDiscovery.matches(record?.deviceName, hasService)) return
             scanning = false
             getSystemService(BluetoothManager::class.java).adapter.bluetoothLeScanner.stopScan(this)
-            show("Подключаюсь по BLE…")
-            session.gatt = result.device.connectGatt(this@MainActivity, false, callbacks(session), BluetoothDevice.TRANSPORT_LE)
-            main.postDelayed({
-                if (connection === session && !session.workerStarted)
-                    finishTransfer("Тайм-аут настройки BLE. Повторите подключение.", session)
-            }, if(command?.startsWith("NET:")==true)90000L else 20000L)
+            connectDevice(session,result.device)
         }
 
         override fun onBatchScanResults(results: MutableList<ScanResult>) {
@@ -317,11 +315,69 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             else "Ошибка BLE-сканирования: $errorCode. Выключите и включите Bluetooth.", session)
     }
 
+    @Suppress("MissingPermission")
+    private fun connectDevice(session:Connection,device:BluetoothDevice){
+        if(connection!==session)return
+        val net=command?.startsWith("NET:")==true
+        fun open(){
+            if(connection!==session)return
+            session.stage="соединение"
+            show("Подключаюсь по BLE…",session)
+            session.gatt=device.connectGatt(this,false,callbacks(session),BluetoothDevice.TRANSPORT_LE)
+            if(session.gatt==null)finishTransfer("Не удалось открыть BLE",session)
+        }
+        main.postDelayed({
+            if(connection===session && !session.workerStarted)
+                finishTransfer("Тайм-аут BLE: ${session.stage}. Повторите подключение.",session)
+        },if(net)120000L else 20000L)
+        if(command!="NET:CONFIG" || session.statusOnly || device.bondState==BluetoothDevice.BOND_BONDED){
+            open();return
+        }
+        // Android can report 133 if ATT reads overlap the initial pairing.
+        // Do the bond first, then open a fresh LE connection after it settles.
+        session.stage="сопряжение"
+        show("Подтвердите сопряжение с DP-NET…",session)
+        if(device.bondState==BluetoothDevice.BOND_NONE && !device.createBond()){
+            finishTransfer("Не удалось начать сопряжение с DP-NET",session);return
+        }
+        val start=android.os.SystemClock.elapsedRealtime()
+        fun awaitBond(){
+            if(connection!==session)return
+            val elapsed=android.os.SystemClock.elapsedRealtime()-start
+            when{
+                device.bondState==BluetoothDevice.BOND_BONDED->main.postDelayed({open()},1200)
+                elapsed>45000 || (elapsed>3000 && device.bondState==BluetoothDevice.BOND_NONE)->
+                    finishTransfer("Сопряжение не завершилось. Удалите DP-NET в Bluetooth и повторите.",session)
+                else->main.postDelayed({awaitBond()},300)
+            }
+        }
+        awaitBond()
+    }
+
+    @Suppress("MissingPermission")
+    private fun adapterError(session:Connection,g:BluetoothGatt,code:Int)=runOnUiThread{
+        if(connection!==session)return@runOnUiThread
+        val details="DP-NET: ${session.stage}, BLE $code"
+        if(session.retries>=2 || code !in listOf(5,8,15,19,22,62,133)){
+            finishTransfer("$details. Проверьте состояние или откройте 192.168.4.1 в сети DPass-Net.",session)
+            return@runOnUiThread
+        }
+        val next=Connection(false,null,"")
+        next.retries=session.retries+1
+        next.statusOnly=session.statusOnly
+        connection=next
+        val device=g.device
+        g.disconnect();g.close()
+        show("$details • повтор ${next.retries}/2",next)
+        main.postDelayed({connectDevice(next,device)},1200L*next.retries)
+    }
+
     @Suppress("MissingPermission","DEPRECATION")
     private fun callbacks(session: Connection) = object : BluetoothGattCallback() {
         private fun readStatus(g:BluetoothGatt,delay:Long=0){
             main.postDelayed({
                 if(connection===session){
+                    session.stage="чтение статуса"
                     val c=g.getService(netService)?.getCharacteristic(netState)
                     if(c==null || !g.readCharacteristic(c))finishTransfer("Нет статуса DP-NET",session)
                 }
@@ -332,21 +388,33 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             val start=session.sentSettings
             if(start==data.size){
                 data.fill(0);routerData=null
+                session.statusOnly=true
                 show("Ожидание адреса от роутера…",session)
                 readStatus(g,1200)
                 return
             }
             val end=minOf(start+19,data.size)
+            session.stage="настройки ${start/19+1}/${(data.size+18)/19}"
             c.value=byteArrayOf(start.toByte())+data.copyOfRange(start,end)
             session.sentSettings=end
+            // If the last ACK is lost, query status instead of restarting Wi-Fi.
+            if(end==data.size)session.statusOnly=true
             if(!g.writeCharacteristic(c))finishTransfer("Не удалось отправить настройки",session)
         }
         private fun read(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray?,code:Int){
             if(connection!==session)return
-            if(code!=0){finishTransfer("Ошибка BLE $code. Подтвердите сопряжение с DP-NET и повторите.",session);return}
+            if(code!=0){adapterError(session,g,code);return}
             if(c.uuid==netConfig){writeSettings(g,c);return}
             if(c.uuid!=netState)return
-            val s=value?.toString(Charsets.UTF_8).orEmpty()
+            val raw=value?.toString(Charsets.UTF_8).orEmpty()
+            val s=raw.substringBefore('|')
+            val usb=when(raw.substringAfter('|',"")){
+                "R"->" • RNDIS: запросы ПК получены"
+                "U"->" • USB: ПК подключён, нет запросов RNDIS"
+                "W"->" • USB: ожидание ПК"
+                "F"->" • USB не запущен"
+                else->""
+            }
             if(s=="CONNECTING" && command!="NET:STATUS"){readStatus(g,1500);return}
             val msg=when(s){
                 "OTA"->"OTA включено • DPass-Net"
@@ -354,12 +422,13 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                 "OFF"->"Адаптер и точка выключены"
                 "CLEARED"->"Настройки сети удалены"
                 "CONNECTING"->"Подключение к роутеру…"
+                "DELAY"->"Ожидание включения раздачи…"
                 "WIFI FAILED"->"Не удалось подключиться: проверьте SSID, пароль и 2,4 ГГц"
                 "USB FAILED"->"Ошибка запуска USB Ethernet"
                 "NO CONFIG"->"После RESET передайте настройки роутера"
-                else->if(s.startsWith("IP "))"Роутер: ${s.drop(3)} • USB Ethernet запущен" else "DP-NET: $s"
+                else->if(s.startsWith("IP "))"Роутер: ${s.drop(3)}" else "DP-NET: $s"
             }
-            finishTransfer(msg,session)
+            finishTransfer(msg+usb,session)
         }
         override fun onCharacteristicRead(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray,status:Int)=read(g,c,value,status)
         @Deprecated("API 26–32")
@@ -368,9 +437,19 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (connection !== session) return
             if (newState == BluetoothProfile.STATE_CONNECTED && status == BluetoothGatt.GATT_SUCCESS) {
+                if(command?.startsWith("NET:")==true){
+                    session.stage="поиск сервиса"
+                    main.postDelayed({
+                        if(connection===session && !g.discoverServices())adapterError(session,g,133)
+                    },600)
+                    return
+                }
                 g.requestConnectionPriority(BluetoothGatt.CONNECTION_PRIORITY_HIGH)
                 if (!g.discoverServices()) finishTransfer("Не удалось начать поиск BLE-сервиса", session)
             } else {
+                if(command?.startsWith("NET:")==true){
+                    adapterError(session,g,status);return
+                }
                 session.events.offer(Event("disconnect"))
                 finishTransfer("Связь BLE прервана: $status", session)
             }
@@ -379,13 +458,18 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         @Suppress("MissingPermission")
         override fun onServicesDiscovered(g: BluetoothGatt, status: Int) {
             if (connection !== session) return
-            if (status != BluetoothGatt.GATT_SUCCESS) { finishTransfer("Сервис BLE недоступен", session); return }
+            if (status != BluetoothGatt.GATT_SUCCESS) {
+                if(command?.startsWith("NET:")==true)adapterError(session,g,status)
+                else finishTransfer("Сервис BLE недоступен",session)
+                return
+            }
             command?.let { cmd ->
                 val net=g.getService(netService)
-                if(cmd=="NET:STATUS"){readStatus(g);return}
+                if(cmd=="NET:STATUS" || session.statusOnly){readStatus(g);return}
                 if(cmd=="NET:CONFIG"){
                     val config=net?.getCharacteristic(netConfig)
-                    show("Подтвердите сопряжение с DP-NET…",session)
+                    session.stage="проверка шифрования"
+                    show("Проверяю защищённое соединение…",session)
                     if(config==null || !g.readCharacteristic(config))finishTransfer("Нет защищённого канала DP-NET",session)
                     return
                 }
@@ -394,6 +478,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                     ?:net?.getCharacteristic(wifiControl)
                 if(c==null){finishTransfer("Обновите текущую прошивку через OTA для управления Wi-Fi",session);return}
                 c.value=cmd.removePrefix("NET:").toByteArray()
+                session.stage="команда адаптера"
+                session.statusOnly=net!=null
                 if(!g.writeCharacteristic(c)) finishTransfer("Не удалось передать команду",session)
                 return
             }
@@ -434,7 +520,10 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             if(connection===session && characteristic.uuid==netConfig){
-                if(status==0)writeSettings(g,characteristic) else finishTransfer("Настройки не приняты • BLE $status",session)
+                if(status==0)writeSettings(g,characteristic) else {
+                    if(status==5 || status==15)session.statusOnly=false
+                    adapterError(session,g,status)
+                }
                 return
             }
             if(connection===session && characteristic.uuid==wifiControl){

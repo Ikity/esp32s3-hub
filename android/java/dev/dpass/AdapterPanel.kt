@@ -23,7 +23,7 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
     }
     init{
         view.addView(TextView(a).apply{
-            text="USB Ethernet • RNDIS\nУстановите USB Ethernet через OTA. Подтвердите сопряжение с DP-NET. На ПК появится проводной сетевой адаптер."
+            text="USB Ethernet • RNDIS\nПосле обновления прошивки 0.5.1 ПК должен увидеть адаптер ещё до подключения к Wi-Fi. При раздаче с телефона выберите 2,4 ГГц и WPA2."
         })
         view.addView(network);view.addView(password)
         button("Передать сеть и подключить"){
@@ -44,7 +44,7 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
         button("Включить OTA"){send("SHOW",null)}
         button("Забыть сеть и выключить"){password.text.clear();send("CLEAR",null)}
         view.addView(TextView(a).apply{
-            text="Настройки роутера остаются на плате до RESET. Для смены прошивки нажмите «Включить OTA» или RESET, затем OTA → USB Ethernet. Сеть DPass-Net, пароль DPassNet-32."
+            text="Без BLE: нажмите RESET, подключитесь к DPass-Net (DPassNet-32), откройте http://192.168.4.1/ • admin / DPassUpdate-32. Введите сеть и включите раздачу телефона после отправки формы.\n\nНастройки хранятся до RESET. Для смены прошивки нажмите «Включить OTA» или RESET, затем OTA → USB Ethernet."
         })
     }
     fun report(message:String){
