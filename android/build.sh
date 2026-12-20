@@ -2,6 +2,14 @@
 # Offline APK build with the Termux Kotlin compiler and Android SDK tools.
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
+vendor="$root/../firmware/src/adapter/vendor"
+{
+  head -n 40 "$vendor/ip4.c.inc"
+  head -n 27 "$vendor/ecm_rndis_device.c"
+  head -n 29 "$vendor/rndis_reports.c"
+  head -n 38 "$vendor/rndis_protocol.h"
+  head -n 37 "$vendor/ndis.h"
+} > "$root/assets/adapter-notices.txt"
 sdk="${ANDROID_HOME:-${ANDROID_SDK_ROOT:?Set ANDROID_HOME}}"
 platform="$sdk/platforms/android-36/android.jar"
 stdlib="${PREFIX:-/data/data/com.termux/files/usr}/opt/kotlin/lib"
@@ -30,6 +38,7 @@ image esp32s3 wifi WiFi
 image storage storage Storage
 image ble dpass USB63
 image hid hid HID
+image adapter adapter Adapter
 cd "$root"
 javac -source 8 -target 8 -classpath "$platform" -d "$out/java" \
   java/com/elysium/keyboardcontroller/MainActivity.java \

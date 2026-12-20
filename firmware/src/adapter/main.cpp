@@ -1,0 +1,148 @@
+#include <Arduino.h>
+#include <WiFi.h>
+#include <NimBLEDevice.h>
+#include "../browser_ota.h"
+#include "ethernet.h"
+#include "settings.h"
+
+static const char *service="9ad17663-0a6e-3ba6-8e46-b0897e153860";
+static const char *settings="9ad17663-0a6e-3ba6-8e46-b0897e153861";
+static const char *stateId="9ad17663-0a6e-3ba6-8e46-b0897e153862";
+static NimBLECharacteristic *state;
+static WebServer web(80);
+static BrowserOta ota;
+static ApControl radio("DPass-Net","DPassNet-32");
+static QueueHandle_t commands;
+static SettingsBuffer assembly;
+static bool station=false,linked=false;
+static uint32_t started;
+static IPAddress address;
+static AdapterCommand saved={};
+
+static void report(const char *text){state->setValue(text);}
+
+class Control:public NimBLECharacteristicCallbacks {
+    void onWrite(NimBLECharacteristic *c,NimBLEConnInfo &info) override {
+        std::string v=c->getValue();
+        AdapterCommand cmd={};
+        if(c->getUUID()==NimBLEUUID(settings)){
+            c->setValue("");
+            if(!info.isEncrypted() || !assembly.append((const uint8_t*)v.data(),v.size(),cmd))return;
+        }else if(v=="SHOW")cmd.mode='V';
+        else if(v=="ON")cmd.mode='H';
+        else if(v=="OFF")cmd.mode='O';
+        else if(v=="START")cmd.mode='R';
+        else if(v=="CLEAR")cmd.mode='C';
+        else return;
+        xQueueOverwrite(commands,&cmd);
+    }
+};
+class Connections:public NimBLEServerCallbacks {
+    void onDisconnect(NimBLEServer*,NimBLEConnInfo&,int) override {assembly.clear();}
+};
+static void bleStart(){
+    NimBLEDevice::init("DP-NET");
+    // Keep pairing and Android's GATT cache separate from the other modes.
+    uint64_t id=ESP.getEfuseMac();
+    uint8_t mac[6];memcpy(mac,&id,6);mac[5]|=0xc0;mac[0]^=0x5a;
+    NimBLEDevice::setOwnAddr(mac);
+    NimBLEDevice::setOwnAddrType(BLE_OWN_ADDR_RANDOM);
+    NimBLEDevice::setSecurityAuth(true,false,true);
+    auto server=NimBLEDevice::createServer();
+    static Connections events;
+    server->setCallbacks(&events,false);
+    server->advertiseOnDisconnect(true);
+    auto svc=server->createService(service);
+    static Control control;
+    svc->createCharacteristic(AP_CONTROL,NIMBLE_PROPERTY::WRITE)->setCallbacks(&control);
+    auto config=svc->createCharacteristic(settings,NIMBLE_PROPERTY::READ|NIMBLE_PROPERTY::READ_ENC|
+        NIMBLE_PROPERTY::WRITE|NIMBLE_PROPERTY::WRITE_ENC,20);
+    config->setValue("");
+    config->setCallbacks(&control);
+    state=svc->createCharacteristic(stateId,NIMBLE_PROPERTY::READ,48);
+    report("BOOT");
+    svc->start();
+    auto adv=NimBLEDevice::getAdvertising();
+    adv->addServiceUUID(service);
+    adv->setName("DP-NET");
+    adv->start();
+}
+
+static void stopStation(){
+    if(!station)return;
+    stopEthernet();
+    linked=station=false;
+    WiFi.disconnect(true,false);
+    WiFi.mode(WIFI_OFF);
+}
+static void recovery(bool hidden){
+    stopStation();
+    radio.command(hidden?"ON":"SHOW");
+    radio.poll(web,false);
+    report(radio.enabled()?(hidden?"HIDDEN":"OTA"):"AP FAILED");
+}
+static void apply(const AdapterCommand &cmd){
+    if(cmd.mode=='H'||cmd.mode=='V'){recovery(cmd.mode=='H');return;}
+    stopStation();
+    radio.command("OFF");
+    radio.poll(web,false);
+    if(cmd.mode=='O'){report("OFF");return;}
+    if(cmd.mode=='C'){saved={};report("CLEARED");return;}
+    if(cmd.mode=='S')saved=cmd;
+    if(!saved.ssid[0]){report("NO CONFIG");return;}
+    WiFi.persistent(false);
+    WiFi.mode(WIFI_STA);
+    WiFi.setAutoReconnect(true);
+    WiFi.setSleep(false);
+    WiFi.begin(saved.ssid,saved.password);
+    started=millis();
+    station=true;
+    report("CONNECTING");
+}
+static void maintain(){
+    auto ip=WiFi.localIP();
+    bool up=WiFi.status()==WL_CONNECTED && uint32_t(ip)!=0;
+    if(linked && (!up || ip!=address)){
+        stopEthernet();linked=false;started=millis();report("CONNECTING");
+    }
+    if(linked)return;
+    if(!up){
+        if(uint32_t(millis()-started)>30000){
+            stopStation();
+            report("WIFI FAILED");
+        }
+        return;
+    }
+    IPAddress dns=WiFi.dnsIP(0);
+    if(!uint32_t(dns))dns=WiFi.gatewayIP();
+    IPAddress gateway=ip[0]==192?IPAddress(172,26,77,1):IPAddress(192,168,77,1);
+    if(!startEthernet(gateway,dns)){
+        stopStation();report("USB FAILED");return;
+    }
+    address=ip;
+    linked=true;
+    String status="IP "+ip.toString();
+    report(status.c_str());
+}
+void setup(){
+    commands=xQueueCreate(1,sizeof(AdapterCommand));
+    WiFi.persistent(false);
+    ota.begin(web,radio);
+    // Recovery must work even without BLE, credentials, router or a USB driver.
+    radio.command("SHOW");
+    radio.poll(web,false);
+    bleStart();
+    report(radio.enabled()?"OTA":"AP FAILED");
+}
+void loop(){
+    ota.tick();
+    if(radio.enabled())web.handleClient();
+    AdapterCommand cmd;
+    if(xQueueReceive(commands,&cmd,0)==pdTRUE && !ota.busy())apply(cmd);
+    if(station)maintain();
+    else if(radio.enabled()){
+        radio.poll(web,ota.busy());
+        if(!radio.enabled())report("OFF");
+    }
+    delay(5);
+}

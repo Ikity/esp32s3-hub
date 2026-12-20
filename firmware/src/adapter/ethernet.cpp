@@ -1,0 +1,169 @@
+#include "ethernet.h"
+#include <USB.h>
+#include <esp32-hal-tinyusb.h>
+#include <device/usbd_pvt.h>
+#include <class/net/net_device.h>
+#include <lwip/etharp.h>
+#include <lwip/tcpip.h>
+#include <lwip/udp.h>
+#include <atomic>
+#include "dhcp.h"
+
+extern "C" int adapter_nat_start(struct netif *);
+extern "C" void adapter_nat_stop();
+
+static struct netif usbNet;
+static udp_pcb *dhcp;
+static uint8_t router[4],resolver[4];
+static std::atomic<bool> active(false);
+static SemaphoreHandle_t synced;
+static bool usbStarted;
+static char serialNumber[20];
+uint8_t tud_network_mac_address[6];
+
+// Only TinyUSB's own task touches its endpoints. lwIP copies each outgoing
+// frame before releasing its pbuf; a bounded queue limits RAM consumption.
+struct Frame {uint16_t size; uint8_t bytes[1514];};
+static Frame producer,consumer;
+static QueueHandle_t tx;
+
+extern "C" void adapter_tx_poll(void *){
+    if(active && tud_ready() && tud_network_can_xmit(1514) &&
+       xQueueReceive(tx,&consumer,0)==pdTRUE)
+        tud_network_xmit(consumer.bytes,consumer.size);
+}
+extern "C" uint16_t tud_network_xmit_cb(uint8_t *dst,void *src,uint16_t size){
+    memcpy(dst,src,size);
+    return size;
+}
+extern "C" void tud_network_init_cb(void){}
+extern "C" bool tud_network_recv_cb(const uint8_t *data,uint16_t len){
+    if(!active || len<14 || len>1514)return false;
+    if(data[12]!=8 || (data[13]!=0 && data[13]!=6))return false;
+    auto p=pbuf_alloc(PBUF_RAW,len,PBUF_RAM);
+    if(p){
+        if(pbuf_take(p,data,len)!=ERR_OK || tcpip_input(p,&usbNet)!=ERR_OK)pbuf_free(p);
+    }
+    return false; // frame copied; have the driver re-arm OUT immediately
+}
+static err_t transmit(struct netif *,struct pbuf *p){
+    if(!active || !tud_ready() || p->tot_len>sizeof(producer.bytes))return ERR_IF;
+    producer.size=pbuf_copy_partial(p,producer.bytes,p->tot_len,0);
+    if(xQueueSend(tx,&producer,0)!=pdTRUE)return ERR_MEM;
+    usbd_defer_func(adapter_tx_poll,nullptr,false);
+    return ERR_OK;
+}
+
+static uint16_t descriptors(uint8_t *dst,uint8_t *itf){
+    uint8_t notif=tinyusb_get_free_in_endpoint(),data=tinyusb_get_free_duplex_endpoint();
+    if(!notif || !data)return 0;
+    const uint8_t desc[]={TUD_RNDIS_DESCRIPTOR(*itf,4,uint8_t(0x80|notif),8,data,uint8_t(0x80|data),64)};
+    *itf+=2;
+    memcpy(dst,desc,sizeof(desc));
+    return sizeof(desc);
+}
+extern "C" uint16_t const *tud_descriptor_string_cb(uint8_t index,uint16_t){
+    static uint16_t buf[48];
+    static const uint16_t microsoft[]={0x0312,'M','S','F','T','1','0','0',0x21};
+    if(index==0xee)return microsoft;
+    if(!index){buf[0]=0x0304;buf[1]=0x0409;return buf;}
+    const char* names[]={"","DPass","DPass USB Ethernet",serialNumber,"RNDIS"};
+    if(index>=5)return nullptr;
+    size_t n=strlen(names[index]);
+    buf[0]=0x0302+2*n;
+    for(size_t i=0;i<n;++i)buf[i+1]=names[index][i];
+    return buf;
+}
+extern "C" bool tinyusb_vendor_control_request_cb(uint8_t port,uint8_t stage,const tusb_control_request_t* req){
+    static uint8_t compat[40]={
+        40,0,0,0,0,1,4,0,1,0,0,0,0,0,0,0,
+        0,1,'R','N','D','I','S',0,0,0,'5','1','6','2','0','0','1',0
+    };
+    if(req->bmRequestType!=0xc0 || req->bRequest!=0x21 || req->wIndex!=4)return false;
+    return stage!=CONTROL_STAGE_SETUP || tud_control_xfer(port,req,compat,sizeof(compat));
+}
+
+static void lease(void *,udp_pcb *pcb,pbuf *p,const ip_addr_t *,uint16_t port){
+    static uint8_t request[1500],answer[300];
+    if(port==68 && p->tot_len<=sizeof(request) &&
+       makeLease(request,pbuf_copy_partial(p,request,p->tot_len,0),answer,router,resolver)){
+        auto out=pbuf_alloc(PBUF_TRANSPORT,sizeof(answer),PBUF_RAM);
+        if(out){
+            ip_addr_t dst;
+            IP_ADDR4(&dst,255,255,255,255);
+            pbuf_take(out,answer,sizeof(answer));
+            udp_sendto_if(pcb,out,&dst,68,&usbNet);
+            pbuf_free(out);
+        }
+    }
+    pbuf_free(p);
+}
+static err_t initInterface(struct netif *n){
+    n->name[0]='u';n->name[1]='s';
+    n->hwaddr_len=6;
+    memcpy(n->hwaddr,tud_network_mac_address,6);
+    n->hwaddr[5]^=1; // gateway and host must have distinct Ethernet addresses
+    n->mtu=1500;
+    n->flags=NETIF_FLAG_BROADCAST|NETIF_FLAG_ETHARP|NETIF_FLAG_ETHERNET;
+    n->output=etharp_output;
+    n->linkoutput=transmit;
+    return ERR_OK;
+}
+static void removeInterface(){
+    if(dhcp){udp_remove(dhcp);dhcp=nullptr;}
+    adapter_nat_stop();
+    netif_set_link_down(&usbNet);
+    netif_set_down(&usbNet);
+    netif_remove(&usbNet);
+}
+static void configure(void *on){
+    if(on){
+        ip4_addr_t ip,mask;
+        IP4_ADDR(&ip,router[0],router[1],router[2],1);
+        IP4_ADDR(&mask,255,255,255,0);
+        if(netif_add(&usbNet,&ip,&mask,IP4_ADDR_ANY4,nullptr,initInterface,tcpip_input)){
+            netif_set_up(&usbNet);
+            netif_set_link_up(&usbNet);
+            dhcp=udp_new_ip_type(IPADDR_TYPE_V4);
+            if(dhcp)udp_bind_netif(dhcp,&usbNet);
+            if(dhcp && udp_bind(dhcp,IP4_ADDR_ANY,67)==ERR_OK && adapter_nat_start(&usbNet)){
+                ip_set_option(dhcp,SOF_BROADCAST);
+                udp_recv(dhcp,lease,nullptr);
+                active=true;
+            }else removeInterface();
+        }
+    }else removeInterface();
+    xSemaphoreGive(synced);
+}
+void stopEthernet(){
+    if(!active.exchange(false))return;
+    if(usbStarted)tud_disconnect();
+    while(tcpip_callback(configure,nullptr)!=ERR_OK)delay(5);
+    xSemaphoreTake(synced,portMAX_DELAY);
+    xQueueReset(tx);
+}
+bool startEthernet(IPAddress gateway,IPAddress dns){
+    if(active)return true;
+    if(!synced)synced=xSemaphoreCreateBinary();
+    if(!tx)tx=xQueueCreate(8,sizeof(Frame));
+    if(!tx || !synced)return false;
+    for(int i=0;i<4;i++){router[i]=gateway[i];resolver[i]=dns[i];}
+    uint64_t mac=ESP.getEfuseMac();
+    memcpy(tud_network_mac_address,&mac,6);
+    tud_network_mac_address[0]=(tud_network_mac_address[0]&0xfc)|2;
+    if(tcpip_callback(configure,&usbNet)!=ERR_OK)return false;
+    xSemaphoreTake(synced,portMAX_DELAY);
+    if(!active)return false;
+    if(!usbStarted){
+        snprintf(serialNumber,sizeof(serialNumber),"NET%012llX",mac);
+        // Avoid reusing the Arduino CDC / MSC driver association on Windows.
+        USB.PID(ARDUINO_USB_PID);
+        USB.usbClass(0xef);USB.usbSubClass(2);USB.usbProtocol(1);
+        USB.usbVersion(0x0200);
+        if(tinyusb_enable_interface(USB_INTERFACE_CUSTOM,TUD_RNDIS_DESC_LEN,descriptors)!=ESP_OK || !USB.begin()){
+            stopEthernet();return false;
+        }
+        usbStarted=true;
+    }else tud_connect();
+    return true;
+}

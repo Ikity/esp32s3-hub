@@ -41,6 +41,11 @@ import dev.dpass.ota.FirmwareSwitcher
 class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
     private lateinit var wifi: WifiPanel
     private lateinit var storage: StoragePanel
+    private lateinit var ethernet: AdapterPanel
+    private val netService=UUID.fromString("9ad17663-0a6e-3ba6-8e46-b0897e153860")
+    private val netConfig=UUID.fromString("9ad17663-0a6e-3ba6-8e46-b0897e153861")
+    private val netState=UUID.fromString("9ad17663-0a6e-3ba6-8e46-b0897e153862")
+    private var routerData:ByteArray?=null
     private var command: String? = null
     private val wifiService = UUID.fromString("9ad17663-0a6e-3ba6-8e46-b0897e153850")
     private val wifiControl = UUID.fromString("9ad17663-0a6e-3ba6-8e46-b0897e153851")
@@ -65,6 +70,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         var rx: BluetoothGattCharacteristic? = null
         var mtu = 23
         var sequence = 0
+        var sentSettings=0
         @Volatile var workerStarted = false
         var notificationsRequested = false
         var scannerCallback: ScanCallback? = null
@@ -121,7 +127,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         pages.addView(LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(32,48,32,32)
             addView(TextView(this@MainActivity).apply {
-                text = "Прошивки ESP32-S3\n\nBLE — файлы по Bluetooth\nHID — клавиатура и мышь\nWi-Fi — файлы и LocalSend\nUSB Storage — диск без клиента ПК\n\nВыберите сначала текущую, затем нужную прошивку. Смена вкладки не перепрошивает плату."
+                text = "Прошивки ESP32-S3\n\nBLE — файлы по Bluetooth\nHID — клавиатура и мышь\nWi-Fi — файлы и LocalSend\nUSB Storage — диск без клиента ПК\nUSB Ethernet — Wi-Fi-адаптер для ПК\n\nВыберите сначала текущую, затем нужную прошивку. Смена вкладки не перепрошивает плату."
             })
             addView(firmwareButton)
         })
@@ -136,7 +142,16 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         }
         val terminal=TerminalPanel(this,wifi){show(it)}
         pages.addView(ScrollView(this).apply {addView(terminal.view)})
-        listOf("Wi-Fi","BLE","HID","USB","OTA","Терминал").forEachIndexed { i,title ->
+        ethernet=AdapterPanel(this){cmd,data->
+            if(storage.running || busy || wifi.running || firmwareSwitcher.isBusy){
+                data?.fill(0);show("Дождитесь окончания операции")
+            }else{
+                routerData?.fill(0);routerData=data
+                downloading=false;command="NET:$cmd";checkPermissionsAndScan()
+            }
+        }
+        pages.addView(ScrollView(this).apply{addView(ethernet.view)})
+        listOf("Wi-Fi","BLE","HID","USB","OTA","Терминал","Сеть").forEachIndexed { i,title ->
             tabs.addView(Button(this).apply {
                 text=title;isAllCaps=false;textSize=13f;setPadding(0,0,0,0)
                 setOnClickListener { select(i) }
@@ -152,7 +167,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                 setOnClickListener {
                     if(storage.running)show("Сначала отключите USB-диск")
                     else if(busy || wifi.running || firmwareSwitcher.isBusy)show("Дождитесь окончания операции")
-                    else {downloading=false;command=cmd;checkPermissionsAndScan()}
+                    else {downloading=false;command=if(pages.displayedChild==6)"NET:$cmd" else cmd;checkPermissionsAndScan()}
                 }
             },LinearLayout.LayoutParams(0,-2,1f))
         }
@@ -250,7 +265,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         connection = session
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val radio = command != null
-        show(if(radio) "Ищу управление точкой по BLE…" else "Ищу DPass-S3…")
+        val net=command?.startsWith("NET:")==true
+        show(if(net)"Ищу DP-NET по BLE…" else if(radio) "Ищу управление точкой по BLE…" else "Ищу DPass-S3…")
         scanning = true
         val scannerCallback = scanCallbacks(session)
         session.scannerCallback = scannerCallback
@@ -261,6 +277,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             ScanFilter.Builder().setDeviceName("DPass-S3").build()
         )
         if(radio) filters.add(ScanFilter.Builder().setServiceUuid(ParcelUuid(wifiService)).build())
+        if(net)filters.clear()
+        if(radio)filters.add(ScanFilter.Builder().setServiceUuid(ParcelUuid(netService)).build())
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).setReportDelay(0).build()
         try { scanner.startScan(filters, settings, scannerCallback) }
         catch (e: Exception) { finishTransfer("Не удалось запустить BLE-поиск: ${e.message}", session); return }
@@ -268,7 +286,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             if (scanning && connection === session) {
                 scanner.stopScan(scannerCallback)
                 scanning = false
-                finishTransfer(if(radio) "Управление не найдено. Для старой прошивки нажмите RESET и обновите её через OTA." else "DPass-S3 не найден. Проверьте прошивку BLE.", session)
+                finishTransfer(if(net)"DP-NET не найден. Установите USB Ethernet через OTA." else if(radio) "Управление не найдено. Для старой прошивки нажмите RESET и обновите её через OTA." else "DPass-S3 не найден. Проверьте прошивку BLE.", session)
             }
         }, 20000)
     }
@@ -287,7 +305,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             main.postDelayed({
                 if (connection === session && !session.workerStarted)
                     finishTransfer("Тайм-аут настройки BLE. Повторите подключение.", session)
-            }, 20000)
+            }, if(command?.startsWith("NET:")==true)90000L else 20000L)
         }
 
         override fun onBatchScanResults(results: MutableList<ScanResult>) {
@@ -299,7 +317,53 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             else "Ошибка BLE-сканирования: $errorCode. Выключите и включите Bluetooth.", session)
     }
 
+    @Suppress("MissingPermission","DEPRECATION")
     private fun callbacks(session: Connection) = object : BluetoothGattCallback() {
+        private fun readStatus(g:BluetoothGatt,delay:Long=0){
+            main.postDelayed({
+                if(connection===session){
+                    val c=g.getService(netService)?.getCharacteristic(netState)
+                    if(c==null || !g.readCharacteristic(c))finishTransfer("Нет статуса DP-NET",session)
+                }
+            },delay)
+        }
+        private fun writeSettings(g:BluetoothGatt,c:BluetoothGattCharacteristic){
+            val data=routerData?:return finishTransfer("Повторите ввод сети",session)
+            val start=session.sentSettings
+            if(start==data.size){
+                data.fill(0);routerData=null
+                show("Ожидание адреса от роутера…",session)
+                readStatus(g,1200)
+                return
+            }
+            val end=minOf(start+19,data.size)
+            c.value=byteArrayOf(start.toByte())+data.copyOfRange(start,end)
+            session.sentSettings=end
+            if(!g.writeCharacteristic(c))finishTransfer("Не удалось отправить настройки",session)
+        }
+        private fun read(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray?,code:Int){
+            if(connection!==session)return
+            if(code!=0){finishTransfer("Ошибка BLE $code. Подтвердите сопряжение с DP-NET и повторите.",session);return}
+            if(c.uuid==netConfig){writeSettings(g,c);return}
+            if(c.uuid!=netState)return
+            val s=value?.toString(Charsets.UTF_8).orEmpty()
+            if(s=="CONNECTING" && command!="NET:STATUS"){readStatus(g,1500);return}
+            val msg=when(s){
+                "OTA"->"OTA включено • DPass-Net"
+                "HIDDEN"->"OTA включено • скрытая DPass-Net"
+                "OFF"->"Адаптер и точка выключены"
+                "CLEARED"->"Настройки сети удалены"
+                "CONNECTING"->"Подключение к роутеру…"
+                "WIFI FAILED"->"Не удалось подключиться: проверьте SSID, пароль и 2,4 ГГц"
+                "USB FAILED"->"Ошибка запуска USB Ethernet"
+                "NO CONFIG"->"После RESET передайте настройки роутера"
+                else->if(s.startsWith("IP "))"Роутер: ${s.drop(3)} • USB Ethernet запущен" else "DP-NET: $s"
+            }
+            finishTransfer(msg,session)
+        }
+        override fun onCharacteristicRead(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray,status:Int)=read(g,c,value,status)
+        @Deprecated("API 26–32")
+        override fun onCharacteristicRead(g:BluetoothGatt,c:BluetoothGattCharacteristic,status:Int)=read(g,c,c.value,status)
         @Suppress("MissingPermission")
         override fun onConnectionStateChange(g: BluetoothGatt, status: Int, newState: Int) {
             if (connection !== session) return
@@ -317,10 +381,19 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             if (connection !== session) return
             if (status != BluetoothGatt.GATT_SUCCESS) { finishTransfer("Сервис BLE недоступен", session); return }
             command?.let { cmd ->
+                val net=g.getService(netService)
+                if(cmd=="NET:STATUS"){readStatus(g);return}
+                if(cmd=="NET:CONFIG"){
+                    val config=net?.getCharacteristic(netConfig)
+                    show("Подтвердите сопряжение с DP-NET…",session)
+                    if(config==null || !g.readCharacteristic(config))finishTransfer("Нет защищённого канала DP-NET",session)
+                    return
+                }
                 val c=g.getService(wifiService)?.getCharacteristic(wifiControl)
                     ?:g.getService(serviceId)?.getCharacteristic(wifiControl)
+                    ?:net?.getCharacteristic(wifiControl)
                 if(c==null){finishTransfer("Обновите текущую прошивку через OTA для управления Wi-Fi",session);return}
-                c.value=cmd.toByteArray()
+                c.value=cmd.removePrefix("NET:").toByteArray()
                 if(!g.writeCharacteristic(c)) finishTransfer("Не удалось передать команду",session)
                 return
             }
@@ -360,7 +433,12 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         }
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
+            if(connection===session && characteristic.uuid==netConfig){
+                if(status==0)writeSettings(g,characteristic) else finishTransfer("Настройки не приняты • BLE $status",session)
+                return
+            }
             if(connection===session && characteristic.uuid==wifiControl){
+                if(status==0 && g.getService(netService)!=null){readStatus(g,1000);return}
                 val mode=when(command){"OFF"->"выключить";"SHOW"->"видимая сеть";else->"скрытая сеть"}
                 finishTransfer(if(status==0) "Wi-Fi: команда принята • $mode" else "Ошибка BLE: $status",session)
                 return
@@ -520,6 +598,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
     private fun finishTransfer(message: String, session: Connection? = connection): Unit = runOnUiThread {
         if (stopped || connection !== session) return@runOnUiThread
         stopped = true; busy = false
+        routerData?.fill(0);routerData=null
+        if(command?.startsWith("NET:")==true)ethernet.report(message)
         connection = null // Ignore late callbacks BEFORE disconnect/close.
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         session?.events?.offer(Event("disconnect"))
@@ -545,6 +625,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
     override fun onDestroy() {
         super.onDestroy()
         firmwareSwitcher.close()
+        routerData?.fill(0);routerData=null
         wifi.close()
         storage.close()
         val session = connection

@@ -39,12 +39,12 @@ public final class FirmwareSwitcher {
     private AlertDialog progress;
     private volatile HttpURLConnection http;
     private volatile boolean busy, uploading, destroyed;
-    private static final String[] MODES={"DPass BLE","HID","DPass Wi-Fi","USB Storage"};
-    private static final String[] TARGETS={"DPass BLE · USB63","HID","DPass Wi-Fi","USB Storage"};
-    private static final String[] IMAGES={"dpass","hid","wifi","storage"};
-    private static final String[] SSID={"DPass-Update","ESP32Keyboard","DPass-Link","DPass-USB"};
-    private static final String[] PASSWORD={"DPassUpdate-32","12345678","DPassLink-32","DPassUSB-32"};
-    private static final boolean[] HIDDEN={true,false,true,false};
+    private static final String[] MODES={"DPass BLE","HID","DPass Wi-Fi","USB Storage","USB Ethernet"};
+    private static final String[] TARGETS={"DPass BLE · USB63","HID","DPass Wi-Fi","USB Storage","USB Ethernet"};
+    private static final String[] IMAGES={"dpass","hid","wifi","storage","adapter"};
+    private static final String[] SSID={"DPass-Update","ESP32Keyboard","DPass-Link","DPass-USB","DPass-Net"};
+    private static final String[] PASSWORD={"DPassUpdate-32","12345678","DPassLink-32","DPassUSB-32","DPassNet-32"};
+    private static final boolean[] HIDDEN={true,false,true,false,false};
     private boolean hidden;
     private int source, target;
     private int generation;
@@ -72,6 +72,7 @@ public final class FirmwareSwitcher {
         target=destination;
         String note = "Текущая сеть: "+SSID[source]+". Если точка выключена, включите её по BLE. Для старых прошивок BLE, HID и USB можно нажать RESET.";
         if(source==3)note="Сначала извлеките диск на ПК. "+note;
+        if(source==4)note="Сначала нажмите «Сеть → Включить OTA» или RESET. Подключение ПК к роутеру отключится. Сеть обновления: DPass-Net.";
         android.widget.CheckBox visibility=new android.widget.CheckBox(activity);
         visibility.setText("Текущая сеть скрытая");
         visibility.setChecked(HIDDEN[source]);
@@ -223,7 +224,8 @@ public final class FirmwareSwitcher {
                         throw new Exception("OTA: HTTP " + code + ": " + response);
                 } finally { connection.disconnect(); http = null; }
                 ui.post(() -> { if (active(run)) finish(true, "Прошивка " + MODES[target] + " записана. Плата перезагружается.\n" +
-                    (target==3 ? "Откройте вкладку USB. Сеть DPass-USB, пароль DPassUSB-32."
+                    (target==4 ? "На вкладке «Сеть» задайте Wi-Fi по BLE. RESET возвращает точку OTA DPass-Net."
+                    : target==3 ? "Откройте вкладку USB. Сеть DPass-USB, пароль DPassUSB-32."
                     : target==1 ? "Подключитесь к ESP32Keyboard и откройте вкладку HID." : target==2 ? "Включите точку на вкладке Wi-Fi." : "Откройте вкладку BLE.")); });
             } catch (Exception error) {
                 ui.post(() -> { if (active(run)) finish(false, message(error) + "\nЕсли связь пропала во время записи, результат не подтверждён. Проверьте, какая прошивка запустилась; не считайте потерю Wi-Fi признаком успеха."); });

@@ -1,4 +1,4 @@
-"""Verify the shipped APK, all four OTA slots and the desktop clients.
+"""Verify the shipped APK, all five OTA images and the desktop clients.
 
 Run after android/build.sh. With --zip, also assemble a checked release.
 """
@@ -12,6 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DIST = ROOT / "dist"
 BUILD = ROOT / "firmware/.pio/build"
 IMAGES = [
+    ("adapter", "adapter", "Adapter"),
     ("storage", "storage", "Storage"),
     ("wifi", "esp32s3", "WiFi"),
     ("dpass", "ble", "USB63"),
@@ -22,6 +23,7 @@ IMAGES = [
 def verify():
     files = {name: DIST / name for name in ("DPass-Hub.apk", "DPass.exe", "dpass-linux-amd64")}
     files["README.md"] = ROOT / "README.md"
+    files["adapter-notices.txt"] = ROOT / "android/assets/adapter-notices.txt"
     partitions = (BUILD / "esp32s3/partitions.bin").read_bytes()
     with zipfile.ZipFile(files["DPass-Hub.apk"]) as apk:
         for mode, env, label in IMAGES:

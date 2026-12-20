@@ -2,6 +2,8 @@
 android/build-termux/
 android/assets/firmware/wifi.*
 android/assets/firmware/storage.*
+android/assets/firmware/adapter.*
+android/assets/adapter-notices.txt
 android/assets/clients/
 dist/
 *.keystore
