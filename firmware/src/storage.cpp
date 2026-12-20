@@ -6,6 +6,7 @@
 #include <atomic>
 #include <lwip/sockets.h>
 #include "browser_ota.h"
+#include "nim_radio.h"
 
 // The Android app owns the disk. No sector data is stored in ESP flash.
 static USBMSC disk;
@@ -13,6 +14,7 @@ static WiFiServer listener(53400);
 static WiFiClient phone;
 static WebServer web(80);
 static BrowserOta ota;
+static ApControl radio("DPass-USB","DPassUSB-32");
 static SemaphoreHandle_t ioLock, diskLock;
 static std::atomic<bool> online(false);
 static std::atomic<bool> writable(false);
@@ -150,16 +152,18 @@ static void mountPhone() {
     tud_connect();
 }
 
+static void networkChanged(bool on){
+    if(on){WiFi.setSleep(false);listener.begin();}
+    else listener.end();
+}
+
 void setup() {
     ioLock=xSemaphoreCreateMutex();
     diskLock=xSemaphoreCreateMutex();
-    WiFi.persistent(false);
-    WiFi.mode(WIFI_AP);
-    WiFi.setSleep(false);
-    WiFi.softAP("DPass-USB","DPassUSB-32",6,false,1);
-    listener.begin();
-    ota.begin(web,0,detachDisk);
-    web.begin();
+    ota.begin(web,radio,detachDisk);
+    radio.command("SHOW");
+    radio.poll(web,false,networkChanged);
+    startRadio(radio,"DP-USB");
     disk.vendorID("DPass");
     disk.productID("Phone Disk");
     disk.productRevision("1.0");
@@ -176,8 +180,10 @@ void setup() {
 }
 
 void loop() {
-    web.handleClient();
     ota.tick();
+    radio.poll(web,attached||ota.busy(),networkChanged);
+    if(!radio.enabled()){delay(15);return;}
+    web.handleClient();
     if (!ota.busy()) {
         if (!attached) mountPhone();
         else if (!online) detachDisk();

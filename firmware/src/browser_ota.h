@@ -5,23 +5,23 @@
 #include <Update.h>
 #include <esp_ota_ops.h>
 #include <esp_app_format.h>
+#include "ap_control.h"
 
 // App-only OTA; keep this file identical in the DPass and HID projects.
 class BrowserOta {
 public:
-    void begin(WebServer& server, uint32_t windowMs = 0, void (*beforeWrite)() = nullptr) {
+    void begin(WebServer& server, ApControl& radio, void (*beforeWrite)() = nullptr) {
         detach = beforeWrite;
         http = &server;
-        started = millis();
-        window = windowMs;
-        http->on("/update", HTTP_GET, [this]() {
+        http->on("/update", HTTP_GET, [this,&radio]() {
             if (!authorize()) return;
+            radio.touch();
             http->sendHeader("Cache-Control", "no-store");
             http->send(200, "text/html; charset=utf-8", R"HTML(<!doctype html>
 <html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>ESP32-S3 OTA</title><h2>Обновление ESP32-S3</h2>
-<p>Выберите firmware.bin от DPass или HID для ESP32-S3. Не используйте полный образ флеша.
-Не отключайте питание. В DPass Wi-Fi выключается через 5 минут после запуска.</p>
+<p>Выберите OTA .bin для ESP32-S3. Не используйте полный образ флеша.
+Не отключайте питание. Точка выключается через 5 минут простоя.</p>
 <input id="file" type="file" accept=".bin"><button id="go">Обновить</button><pre id="status"></pre>
 <script>
 const file=document.getElementById('file'),go=document.getElementById('go'),status=document.getElementById('status');
@@ -34,8 +34,9 @@ x.onerror=()=>{status.textContent='Связь потеряна. Проверьт
 x.send(data);};
 </script></html>)HTML");
         });
-        http->on("/update", HTTP_POST, [this]() {
+        http->on("/update", HTTP_POST, [this,&radio]() {
             if (!authorize()) return;
+            radio.touch();
             const bool ok = complete && error.isEmpty();
             http->sendHeader("Connection", "close");
             http->send(ok ? 200 : 400, "text/plain; charset=utf-8",
@@ -44,7 +45,6 @@ x.send(data);};
         }, [this]() { upload(); });
     }
 
-    bool expired() const { return window && uint32_t(millis() - started) >= window; }
     bool busy() const { return writing || reboot; }
     void tick() { if (reboot && uint32_t(millis() - rebootAt) >= 1000) ESP.restart(); }
     void stop() { if (writing) Update.abort(); writing = false; }
@@ -52,7 +52,7 @@ x.send(data);};
 private:
     WebServer* http = nullptr;
     void (*detach)() = nullptr;
-    uint32_t started = 0, window = 0, rebootAt = 0;
+    uint32_t rebootAt = 0;
     size_t expected = 0, received = 0;
     bool writing = false, complete = false, reboot = false;
     String error;
@@ -62,7 +62,6 @@ private:
             http->requestAuthentication();
             return false;
         }
-        if (expired()) { http->send(403, "text/plain", "Update window expired"); return false; }
         return true;
     }
 
@@ -77,11 +76,6 @@ private:
         HTTPUpload& part = http->upload();
         // Check before every flash operation, not just at the end of the POST.
         if (!http->authenticate("admin", "DPassUpdate-32")) return;
-        if (expired()) {
-            fail("Update window expired");
-            http->client().stop();
-            return;
-        }
         if (part.status == UPLOAD_FILE_START) {
             if (reboot) return;
             stop();

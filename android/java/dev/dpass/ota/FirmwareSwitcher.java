@@ -45,6 +45,7 @@ public final class FirmwareSwitcher {
     private static final String[] SSID={"DPass-Update","ESP32Keyboard","DPass-Link","DPass-USB"};
     private static final String[] PASSWORD={"DPassUpdate-32","12345678","DPassLink-32","DPassUSB-32"};
     private static final boolean[] HIDDEN={true,false,true,false};
+    private boolean hidden;
     private int source, target;
     private int generation;
 
@@ -69,13 +70,15 @@ public final class FirmwareSwitcher {
 
     private void confirm(int destination) {
         target=destination;
-        String note = source==0 ? "Перезапустите плату: сеть DPass-Update доступна первые 5 минут."
-            : source==1 ? "Используется сеть ESP32Keyboard."
-            : source==3 ? "Извлеките диск на ПК. Используется сеть DPass-USB."
-            : "Сначала включите скрытую сеть DPass-Link по Bluetooth.";
+        String note = "Текущая сеть: "+SSID[source]+". Если точка выключена, включите её по BLE. Для старых прошивок BLE, HID и USB можно нажать RESET.";
+        if(source==3)note="Сначала извлеките диск на ПК. "+note;
+        android.widget.CheckBox visibility=new android.widget.CheckBox(activity);
+        visibility.setText("Текущая сеть скрытая");
+        visibility.setChecked(HIDDEN[source]);
         new AlertDialog.Builder(activity).setTitle("Установить " + MODES[target] + "?")
             .setMessage(note + "\n\nГотовый образ уже включён в приложение. Android попросит подтвердить подключение к Wi-Fi без интернета. Не отключайте питание; управление и передача файлов будут недоступны до перезагрузки.")
-            .setPositiveButton("Продолжить", (dialog, which) -> begin())
+            .setView(visibility)
+            .setPositiveButton("Продолжить", (dialog, which) -> {hidden=visibility.isChecked();begin();})
             .setNegativeButton("Отмена", null).show();
     }
 
@@ -113,7 +116,7 @@ public final class FirmwareSwitcher {
         final int run = generation;
         if (Build.VERSION.SDK_INT < 29) {
             new AlertDialog.Builder(activity).setTitle("Подключитесь к Wi-Fi платы")
-                .setMessage("Сеть: "+SSID[source]+", пароль: "+PASSWORD[source]+(HIDDEN[source]?" (скрытая сеть)":""))
+                .setMessage("Сеть: "+SSID[source]+", пароль: "+PASSWORD[source]+(hidden?" (скрытая сеть)":""))
                 .setPositiveButton("Настройки Wi-Fi", (d, w) -> {
                     activity.startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
                     manualConnection(run);
@@ -124,7 +127,7 @@ public final class FirmwareSwitcher {
         WifiNetworkSpecifier specifier = new WifiNetworkSpecifier.Builder()
             .setSsid(SSID[source])
             .setWpa2Passphrase(PASSWORD[source])
-            .setIsHiddenSsid(HIDDEN[source]).build();
+            .setIsHiddenSsid(hidden).build();
         NetworkRequest request = new NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
             .removeCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
@@ -136,7 +139,7 @@ public final class FirmwareSwitcher {
                 upload(network, run);
             }
             @Override public void onUnavailable() {
-                if (active(run)) finish(false, "Wi-Fi платы недоступен или подключение отменено. Для DPass нажмите RESET и повторите в первые 5 минут. На Android 10–12 также проверьте, включена ли геолокация.");
+                if (active(run)) finish(false, "Wi-Fi платы недоступен или подключение отменено. Включите точку по BLE и проверьте флажок скрытой сети. На Android 10–12 также проверьте, включена ли геолокация.");
             }
             @Override public void onLost(Network network) {
                 // During OTA the HTTP result, not a network callback, decides

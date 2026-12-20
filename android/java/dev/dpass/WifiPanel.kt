@@ -23,7 +23,7 @@ import java.util.UUID
 import java.util.concurrent.Executors
 
 class WifiPanel(private val a: Activity, private val ready: ()->Boolean,
-                command: (String)->Unit, private val status: (String)->Unit) {
+                private val status: (String)->Unit) {
     val view = LinearLayout(a).apply { orientation=LinearLayout.VERTICAL; setPadding(32,32,32,24) }
     private val worker=Executors.newSingleThreadExecutor()
     private val prefs=a.getSharedPreferences("desktop",Activity.MODE_PRIVATE)
@@ -48,11 +48,8 @@ class WifiPanel(private val a: Activity, private val ready: ()->Boolean,
         view.addView(TextView(a).apply { text=value; textSize=16f; setPadding(4,16,4,12) })
     }
     init {
-        label("DPass Wi-Fi   /   Управление по Bluetooth")
-        button("Включить скрытую сеть"){command("ON")}
-        button("Включить видимую сеть"){command("SHOW")}
-        button("Выключить Wi-Fi"){command("OFF")}
-        label("Сеть: DPass-Link   •   DPassLink-32\nДля HID: ESP32Keyboard   •   12345678")
+        label("Управление точкой по BLE • все прошивки\nАвтоотключение через 5 минут простоя.")
+        label("Wi-Fi: DPass-Link   •   DPassLink-32\nHID: ESP32Keyboard   •   12345678\nUSB: DPass-USB   •   DPassUSB-32\nBLE: DPass-Update   •   DPassUpdate-32")
         button("Открыть настройки Wi-Fi"){a.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))}
         label("Файлы компьютера")
         view.addView(key)

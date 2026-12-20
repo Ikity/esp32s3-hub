@@ -15,19 +15,21 @@ for client in DPass.exe dpass-linux-amd64; do
   cp "$root/../dist/$client" "$root/assets/clients/$client"
   wc -c < "$root/assets/clients/$client" > "$root/assets/clients/$client.size"
 done
-cmp "$root/../firmware/.pio/build/esp32s3/partitions.bin" "$root/../firmware/.pio/build/storage/partitions.bin"
-cp "$root/../firmware/.pio/build/esp32s3/firmware.bin" "$root/assets/firmware/wifi.bin"
-cp "$root/../firmware/.pio/build/storage/firmware.bin" "$root/assets/firmware/storage.bin"
-cp "$root/assets/firmware/wifi.bin" "$root/../dist/DPass-WiFi-OTA.bin"
-cp "$root/assets/firmware/storage.bin" "$root/../dist/DPass-Storage-OTA.bin"
+build="$root/../firmware/.pio/build"
 cd "$root/assets/firmware"
-sha256sum wifi.bin | cut -d' ' -f1 > wifi.sha256
-sha256sum storage.bin | cut -d' ' -f1 > storage.sha256
-for target in wifi hid dpass storage; do
-  test "$(wc -c < "$target.bin")" -ge 24
-  test "$(wc -c < "$target.bin")" -le 1310720
-  test "$(sha256sum "$target.bin" | cut -d' ' -f1)" = "$(cat "$target.sha256")"
-done
+image(){
+  local env="$1" target="$2" name="$3" bin="$build/$1/firmware.bin"
+  cmp "$build/esp32s3/partitions.bin" "$build/$env/partitions.bin"
+  test "$(wc -c < "$bin")" -ge 24
+  test "$(wc -c < "$bin")" -le 1310720
+  cp "$bin" "$target.bin"
+  sha256sum "$target.bin" | cut -d' ' -f1 > "$target.sha256"
+  cp "$bin" "$root/../dist/DPass-$name-OTA.bin"
+}
+image esp32s3 wifi WiFi
+image storage storage Storage
+image ble dpass USB63
+image hid hid HID
 cd "$root"
 javac -source 8 -target 8 -classpath "$platform" -d "$out/java" \
   java/com/elysium/keyboardcontroller/MainActivity.java \

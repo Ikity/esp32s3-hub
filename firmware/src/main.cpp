@@ -17,12 +17,10 @@ static BrowserOta ota;
 static Request req;
 static Reply reply;
 static uint32_t lastIO, lastAd;
-static bool enabled;
-static QueueHandle_t commands;
+static bool firstPacket, discovery;
+static ApControl radio("DPass-Link","DPassLink-32");
 static BLECharacteristic *control;
 static volatile bool advertise;
-static const char *service="9ad17663-0a6e-3ba6-8e46-b0897e153850";
-static const char *characteristic="9ad17663-0a6e-3ba6-8e46-b0897e153851";
 static char identity[32];
 
 class Events: public BLEServerCallbacks {
@@ -30,27 +28,16 @@ class Events: public BLEServerCallbacks {
 };
 class Commands: public BLECharacteristicCallbacks {
     void onWrite(BLECharacteristic* c) override {
-        std::string value=c->getValue();
-        if(value=="ON" || value=="OFF" || value=="SHOW"){
-            char cmd=value=="OFF"?'0':value=="ON"?'1':'2';
-            xQueueOverwrite(commands,&cmd);
-        }
+        radio.command(c->getValue());
     }
 };
-static void power(char cmd){
-    if(enabled){
+static void networkChanged(bool on){
+    if(!on){
         client.stop();
         server.end();
-        web.stop();
-        WiFi.softAPdisconnect(true);
-        enabled=false;
+        return;
     }
-    if(cmd=='0') return;
-    WiFi.mode(WIFI_AP);
-    if(!WiFi.softAP("DPass-Link","DPassLink-32",6,cmd=='1',1)) return;
     server.begin();
-    web.begin();
-    enabled=true;
     lastAd=millis()-5000;
 }
 static void announce(){
@@ -102,29 +89,27 @@ void setup(){
     uint64_t mac=ESP.getEfuseMac();
     snprintf(identity,sizeof(identity),"dpass-%012llx",mac);
     for(int i=0;i<6;i++)req.device[i]=mac>>(40-i*8);
-    commands=xQueueCreate(1,1);
     BLEDevice::init("DP-WiFi");
     auto s=BLEDevice::createServer();
     s->setCallbacks(new Events);
-    auto svc=s->createService(service);
-    control=svc->createCharacteristic(characteristic,BLECharacteristic::PROPERTY_WRITE);
+    auto svc=s->createService(AP_SERVICE);
+    control=svc->createCharacteristic(AP_CONTROL,BLECharacteristic::PROPERTY_WRITE);
     control->setCallbacks(new Commands);
     svc->start();
     BLEAdvertisementData ad;
     ad.setFlags(6);
-    ad.setCompleteServices(BLEUUID(service));
+    ad.setCompleteServices(BLEUUID(AP_SERVICE));
     ad.setName("DP-WiFi");
     s->getAdvertising()->setAdvertisementData(ad);
     s->startAdvertising();
-    ota.begin(web);
+    ota.begin(web,radio);
 }
 void loop(){
     if(advertise){advertise=false; BLEDevice::startAdvertising();}
     ota.tick();
-    if(ota.busy()){web.handleClient();return;}
-    char cmd;
-    if(xQueueReceive(commands,&cmd,0)==pdTRUE) power(cmd);
-    if(!enabled){delay(15);return;}
+    // LocalSend's periodic multicast responses are not user activity.
+    radio.poll(web,ota.busy()||(!discovery && client.connected()),networkChanged);
+    if(!radio.enabled()){delay(15);return;}
     web.handleClient();
     if(ota.busy()) return;
     if(!client.connected()){
@@ -135,12 +120,21 @@ void loop(){
         client=server.available();
         if(!client){delay(2);return;}
         client.setNoDelay(true);
+        firstPacket=discovery=true;
         ++req.stream;
         for(int i=0;i<4;i++) req.ip[i]=client.remoteIP()[i];
         lastIO=millis();
     }
     int n=client.available()?client.read(req.data,block):0;
     req.length=n>0?n:0;
+    if(firstPacket && n>0){
+        firstPacket=false;
+        static const char reg[]="POST /api/localsend/v2/register";
+        static const char info[]="GET /api/localsend/v2/info";
+        discovery=(req.length>=sizeof(reg)-1 && !memcmp(req.data,reg,sizeof(reg)-1)) ||
+                  (req.length>=sizeof(info)-1 && !memcmp(req.data,info,sizeof(info)-1));
+        if(!discovery)radio.touch();
+    }
     if(!exchangeFrame()){client.stop();return;}
     if(reply.length && client.write(reply.data,reply.length)!=reply.length){client.stop();return;}
     if(req.length || reply.length) lastIO=millis();

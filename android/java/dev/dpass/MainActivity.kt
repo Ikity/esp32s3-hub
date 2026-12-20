@@ -113,11 +113,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         val tabs = LinearLayout(this)
         val pages = ViewFlipper(this)
         storage=StoragePanel(this,{!busy && !wifi.running && !firmwareSwitcher.isBusy},{show(it)})
-        wifi = WifiPanel(this, { !busy && !storage.running && !firmwareSwitcher.isBusy }, { cmd ->
-            if (!busy && !storage.running && !wifi.running && !firmwareSwitcher.isBusy) {
-                downloading = false; command = cmd; checkPermissionsAndScan()
-            }
-        }, { show(it) })
+        wifi = WifiPanel(this, { !busy && !storage.running && !firmwareSwitcher.isBusy }, { show(it) })
         pages.addView(ScrollView(this).apply { addView(wifi.view) })
         pages.addView(ScrollView(this).apply { addView(layout) })
         pages.addView(hidPanel)
@@ -141,8 +137,21 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         listOf("Wi-Fi","BLE","HID","USB","OTA").forEachIndexed { i,title ->
             tabs.addView(Button(this).apply { text=title; setPadding(0,0,0,0);setOnClickListener { select(i) } }, LinearLayout.LayoutParams(0,-2,1f))
         }
-        select(0)
+        select(if(storage.running)3 else 0)
         root.addView(tabs)
+        val radioBar=LinearLayout(this).apply {gravity=android.view.Gravity.CENTER_VERTICAL}
+        radioBar.addView(TextView(this).apply {text="  Wi-Fi\n  по BLE  ";textSize=12f})
+        for((title,cmd) in listOf("Скрытая" to "ON","Видимая" to "SHOW","Выкл." to "OFF")){
+            radioBar.addView(Button(this).apply {
+                text=title;isAllCaps=false;textSize=14f;setPadding(0,0,0,0)
+                setOnClickListener {
+                    if(storage.running)show("Сначала отключите USB-диск")
+                    else if(busy || wifi.running || firmwareSwitcher.isBusy)show("Дождитесь окончания операции")
+                    else {downloading=false;command=cmd;checkPermissionsAndScan()}
+                }
+            },LinearLayout.LayoutParams(0,-2,1f))
+        }
+        root.addView(radioBar)
         root.addView(pages,LinearLayout.LayoutParams(-1,0,1f))
         root.addView(status)
         setContentView(root)
@@ -236,16 +245,17 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         connection = session
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val radio = command != null
-        show(if(radio) "Ищу DP-WiFi…" else "Ищу DPass-S3…")
+        show(if(radio) "Ищу управление точкой по BLE…" else "Ищу DPass-S3…")
         scanning = true
         val scannerCallback = scanCallbacks(session)
         session.scannerCallback = scannerCallback
         val scanner = adapter.bluetoothLeScanner
         if (scanner == null) { finishTransfer("BLE-сканер недоступен. Выключите и включите Bluetooth.", session); return }
-        val filters = listOf(
-            ScanFilter.Builder().setServiceUuid(ParcelUuid(if(radio) wifiService else serviceId)).build(),
-            ScanFilter.Builder().setDeviceName(if(radio) "DP-WiFi" else "DPass-S3").build()
+        val filters = mutableListOf(
+            ScanFilter.Builder().setServiceUuid(ParcelUuid(serviceId)).build(),
+            ScanFilter.Builder().setDeviceName("DPass-S3").build()
         )
+        if(radio) filters.add(ScanFilter.Builder().setServiceUuid(ParcelUuid(wifiService)).build())
         val settings = ScanSettings.Builder().setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY).setReportDelay(0).build()
         try { scanner.startScan(filters, settings, scannerCallback) }
         catch (e: Exception) { finishTransfer("Не удалось запустить BLE-поиск: ${e.message}", session); return }
@@ -253,7 +263,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             if (scanning && connection === session) {
                 scanner.stopScan(scannerCallback)
                 scanning = false
-                finishTransfer(if(radio) "DP-WiFi не найден. Установите прошивку Wi-Fi через OTA." else "DPass-S3 не найден. Проверьте прошивку BLE.", session)
+                finishTransfer(if(radio) "Управление не найдено. Для старой прошивки нажмите RESET и обновите её через OTA." else "DPass-S3 не найден. Проверьте прошивку BLE.", session)
             }
         }, 20000)
     }
@@ -303,7 +313,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             if (status != BluetoothGatt.GATT_SUCCESS) { finishTransfer("Сервис BLE недоступен", session); return }
             command?.let { cmd ->
                 val c=g.getService(wifiService)?.getCharacteristic(wifiControl)
-                if(c==null){finishTransfer("Нет BLE управления Wi-Fi",session);return}
+                    ?:g.getService(serviceId)?.getCharacteristic(wifiControl)
+                if(c==null){finishTransfer("Обновите текущую прошивку через OTA для управления Wi-Fi",session);return}
                 c.value=cmd.toByteArray()
                 if(!g.writeCharacteristic(c)) finishTransfer("Не удалось передать команду",session)
                 return
@@ -345,7 +356,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             if(connection===session && characteristic.uuid==wifiControl){
-                finishTransfer(if(status==0) "Команда Wi-Fi $command принята платой" else "Ошибка BLE: $status",session)
+                val mode=when(command){"OFF"->"выключить";"SHOW"->"видимая сеть";else->"скрытая сеть"}
+                finishTransfer(if(status==0) "Wi-Fi: команда принята • $mode" else "Ошибка BLE: $status",session)
                 return
             }
             if (connection === session && characteristic.uuid == rxId) session.events.offer(Event("write", status))
