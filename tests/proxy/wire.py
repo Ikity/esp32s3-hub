@@ -1,0 +1,77 @@
+import struct as s,subprocess as sp,socket
+client,target,wan,server=map(socket.inet_aton,['192.168.77.2','203.0.113.8','10.0.0.2','10.0.0.5'])
+def checksum(b):
+ b+=b'\0'*(len(b)%2)
+ n=sum(s.unpack('!%dH'%(len(b)//2),b))
+ while n>>16:n=(n&65535)+(n>>16)
+ return 65535-n
+def packet(src,dst,sport,dport,seq,ack,flags,data=b'',udp=False):
+ proto=17 if udp else 6
+ if udp:b=s.pack('!HHHH',sport,dport,len(data)+8,0)+data
+ else:
+  b=s.pack('!HHIIBBHHH',sport,dport,seq,ack,80,flags,16384,0,0)+data
+  b=b[:16]+s.pack('!H',checksum(src+dst+s.pack('!HH',proto,len(b))+b))+b[18:]
+ a=s.pack('!BBHHHBBH',69,0,20+len(b),0,0,64,proto,0)+src+dst
+ return a[:10]+s.pack('!H',checksum(a))+a[12:]+b
+def io(line):
+ m.stdin.write(line+'\n');m.stdin.flush();res=[]
+ while True:
+  x=m.stdout.readline().strip()
+  if x=='.':return res
+  assert x and x[0] in 'lw',x
+  b=bytes.fromhex(x[2:])
+  assert checksum(b[:20])==0
+  if b[9]==6:assert checksum(b[12:20]+s.pack('!HH',6,len(b)-20)+b[20:])==0
+  res.append(b)
+def tcpdata(b):return b[20+(b[32]>>4)*4:]
+def inp(side,*args):return io(side+' '+packet(*args).hex())
+for auth in [False,True]:
+ for dns in [False,True]:
+  m=sp.Popen(['./mock']+['auth']*auth,text=True,stdin=sp.PIPE,stdout=sp.PIPE)
+  query=b'\x12\x34\x01'+b'\0'*9
+  if dns:
+   res=inp('l',client,target,40000,53,0,0,0,query,True)
+  else:
+   syn,=inp('l',client,target,40000,443,200,0,2)
+   assert syn[12:20]==target+client and syn[20:24]==s.pack('!HH',443,40000)
+   la=s.unpack('!I',syn[24:28])[0]+1
+   res=inp('l',client,target,40000,443,201,la,16)
+   inp('l',client,target,40000,443,201,la,24,b'hello')
+  w=next(x for x in res if x[16:20]==server)
+  wp,port,ws=s.unpack('!HHI',w[20:28])
+  assert port==1080
+  seq=5555;wa=ws+1
+  def reply(data,flags=24):
+   global seq,wa
+   res=inp('w',server,wan,1080,wp,seq,wa,flags,data)
+   seq+=len(data)+(1 if flags==18 else 0)
+   res+=io('t30')+io('t250')
+   content=b''.join(tcpdata(x) for x in res if x[16:20]==server)
+   wa+=len(content)
+   return content,[x for x in res if x[16:20]==client]
+  msg,_=reply(b'',18)
+  assert msg==bytes([5,1,2 if auth else 0]),msg
+  if auth:
+   assert reply(b'\5\2')[0]==b'\1\3abc\2pw'
+   msg,_=reply(b'\1\0')
+  else:msg,_=reply(b'\5\0')
+  assert msg==b'\5\1\0\1'+(b'\1\1\1\1\0\65' if dns else target+b'\1\xbb'),msg
+  msg,res=reply(b'\5\0\0\1'+b'\0'*6)
+  assert msg==(b'\0\14'+query if dns else b'hello'),msg
+  answer=b'\x12\x34\x81'+b'\0'*9
+  msg,res=reply(b'\0\14'+answer if dns else b'world')
+  assert any(x[12:20]==target+client and (x[28:]==answer if dns else tcpdata(x)==b'world') for x in res),res
+  m.stdin.close();assert m.wait()==0
+  print('auth',auth,'dns',dns,'OK')
+for fallback in [False,True]:
+ m=sp.Popen(['./mock','auth']+['fallback']*fallback,text=True,stdin=sp.PIPE,stdout=sp.PIPE)
+ assert not inp('l',client,target,40000,443,0,0,0,query,True)
+ syn,=inp('l',client,target,40000,443,200,0,2)
+ la=s.unpack('!I',syn[24:28])[0]+1
+ w,=inp('l',client,target,40000,443,201,la,16)
+ wp,port,ws=s.unpack('!HHI',w[20:28])
+ assert w[16:20]==server and port==1080
+ res=inp('w',server,wan,1080,wp,0,ws+1,20)+io('t30')
+ assert any(x[16:20]==target for x in res)==fallback,res
+ m.stdin.close();assert m.wait()==0
+ print('fallback',fallback,'OK')

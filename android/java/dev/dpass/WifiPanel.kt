@@ -95,11 +95,13 @@ class WifiPanel(private val a: Activity, private val ready: ()->Boolean,
     fun close(){cancel();worker.shutdownNow()}
     private fun pc(path:String):HttpURLConnection{
         val cm=a.getSystemService(ConnectivityManager::class.java)
-        val wifi=cm.allNetworks.firstOrNull{
-            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true &&
-                cm.getLinkProperties(it)?.linkAddresses?.any { addr->addr.address.hostAddress?.startsWith("192.168.4.")==true }==true
-        }?:error("Подключитесь к DPass-Link и сохраните сеть без интернета")
-        return (wifi.openConnection(URL("http://192.168.4.1:53317/pc/$path")) as HttpURLConnection).apply{
+        val (wifi,host)=cm.allNetworks.firstNotNullOfOrNull{net->
+            if(cm.getNetworkCapabilities(net)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)!=true)return@firstNotNullOfOrNull null
+            val prefixes=listOf("192.168.4.","192.168.78.","172.26.78.")
+            val prefix=prefixes.firstOrNull{p->cm.getLinkProperties(net)?.linkAddresses?.any{it.address.hostAddress?.startsWith(p)==true}==true}
+            prefix?.let{net to "${it}1"}
+        }?:error("Подключитесь к DPass-Link или DPass-Share")
+        return (wifi.openConnection(URL("http://$host:53317/pc/$path")) as HttpURLConnection).apply{
             active=this; connectTimeout=7000;readTimeout=60000;instanceFollowRedirects=false
             setRequestProperty("X-DPass-Key",access)
             setRequestProperty("Connection","close")

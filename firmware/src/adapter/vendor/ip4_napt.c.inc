@@ -789,7 +789,7 @@ ip_napt_recv(struct pbuf *p, struct ip_hdr *iphdr)
 err_t
 ip_napt_forward(struct pbuf *p, struct ip_hdr *iphdr, struct netif *inp, struct netif *outp)
 {
-  if (inp != adapter_inside)
+  if (!IS_LAN(inp))
     return ERR_OK;
 
 #if LWIP_ICMP

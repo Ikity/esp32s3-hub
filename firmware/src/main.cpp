@@ -1,8 +1,6 @@
 #include <Arduino.h>
 #include <WiFi.h>
 #include <WiFiUdp.h>
-#include <BLEDevice.h>
-#include <BLEServer.h>
 #include <driver/usb_serial_jtag.h>
 #include <hal/usb_serial_jtag_ll.h>
 #include <esp_rom_crc.h>
@@ -12,37 +10,25 @@
 // Only the network side knows TCP. A single stream is served at a time.
 static WiFiServer server(53317);
 static WiFiClient client;
-static WebServer web(80);
-static BrowserOta ota;
 static Request req;
 static Reply reply;
 static uint32_t lastIO, lastAd;
 static bool firstPacket, discovery;
-static ApControl radio("DPass-Link","DPassLink-32");
-static BLECharacteristic *control;
-static volatile bool advertise;
 static char identity[32];
 
-class Events: public BLEServerCallbacks {
-    void onDisconnect(BLEServer*) override { advertise=true; }
-};
-class Commands: public BLECharacteristicCallbacks {
-    void onWrite(BLECharacteristic* c) override {
-        radio.command(c->getValue());
-    }
-};
-static void networkChanged(bool on){
+void networkChanged(bool on){
     if(!on){
         client.stop();
         server.end();
         return;
     }
+    server=WiFiServer(WiFi.softAPIP(),53317);
     server.begin();
     lastAd=millis()-5000;
 }
 static void announce(){
     WiFiUDP udp;
-    if(!udp.beginPacket(IPAddress(224,0,0,167),53317)) return;
+    if(!udp.begin(WiFi.softAPIP(),0) || !udp.beginPacket(IPAddress(224,0,0,167),53317)) return;
     udp.printf("{\"alias\":\"DPass-PC\",\"version\":\"2.0\",\"deviceType\":\"desktop\","
                "\"fingerprint\":\"%s\",\"port\":53317,\"protocol\":\"http\",\"announce\":true}",identity);
     udp.endPacket();
@@ -77,7 +63,7 @@ static bool exchangeFrame(){
     }
     return false;
 }
-void setup(){
+void wifiTransferSetup(){
     usb_serial_jtag_driver_config_t usb={};
     usb.rx_buffer_size=8192;
     usb.tx_buffer_size=1024;
@@ -89,29 +75,9 @@ void setup(){
     uint64_t mac=ESP.getEfuseMac();
     snprintf(identity,sizeof(identity),"dpass-%012llx",mac);
     for(int i=0;i<6;i++)req.device[i]=mac>>(40-i*8);
-    BLEDevice::init("DP-WiFi");
-    auto s=BLEDevice::createServer();
-    s->setCallbacks(new Events);
-    auto svc=s->createService(AP_SERVICE);
-    control=svc->createCharacteristic(AP_CONTROL,BLECharacteristic::PROPERTY_WRITE);
-    control->setCallbacks(new Commands);
-    svc->start();
-    BLEAdvertisementData ad;
-    ad.setFlags(6);
-    ad.setCompleteServices(BLEUUID(AP_SERVICE));
-    ad.setName("DP-WiFi");
-    s->getAdvertising()->setAdvertisementData(ad);
-    s->startAdvertising();
-    ota.begin(web,radio);
 }
-void loop(){
-    if(advertise){advertise=false; BLEDevice::startAdvertising();}
-    ota.tick();
-    // LocalSend's periodic multicast responses are not user activity.
-    radio.poll(web,ota.busy()||(!discovery && client.connected()),networkChanged);
-    if(!radio.enabled()){delay(15);return;}
-    web.handleClient();
-    if(ota.busy()) return;
+bool wifiTransferBusy(){return !discovery && client.connected();}
+void wifiTransferTick(ApControl &radio){
     if(!client.connected()){
         client.stop();
         if(WiFi.softAPgetStationNum() && uint32_t(millis()-lastAd)>=5000){

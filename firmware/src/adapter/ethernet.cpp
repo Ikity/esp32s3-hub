@@ -6,15 +6,16 @@
 #include <lwip/etharp.h>
 #include <lwip/tcpip.h>
 #include <lwip/udp.h>
+#include <lwip/raw.h>
 #include <atomic>
 #include "dhcp.h"
 #include "link_health.h"
 
-extern "C" int adapter_nat_start(struct netif *);
-extern "C" void adapter_nat_stop();
+#include "proxy.h"
 
 static struct netif usbNet;
 static udp_pcb *dhcp;
+static raw_pcb *sharedDhcp;
 static uint8_t router[4],resolver[4];
 static std::atomic<bool> active(false);
 static SemaphoreHandle_t synced;
@@ -148,11 +149,25 @@ static void lease(void *,udp_pcb *pcb,pbuf *p,const ip_addr_t *,uint16_t port){
             ip_addr_t dst;
             IP_ADDR4(&dst,255,255,255,255);
             pbuf_take(out,answer,sizeof(answer));
-            udp_sendto_if(pcb,out,&dst,68,&usbNet);
+            if(pcb)udp_sendto_if(pcb,out,&dst,68,&usbNet);
+            else if(!pbuf_add_header(out,8)){
+                const uint16_t hdr[]={PP_HTONS(67),PP_HTONS(68),PP_HTONS(308),0};
+                memcpy(out->payload,hdr,8);
+                ip4_output_if(out,netif_ip4_addr(&usbNet),ip_2_ip4(&dst),64,0,17,&usbNet);
+            }
             pbuf_free(out);
         }
     }
     pbuf_free(p);
+}
+// ESP-IDF's AP DHCP server already owns UDP *:67. Consume only USB
+// requests before UDP demultiplexing, leaving the AP server untouched.
+static u8_t usbLease(void *,raw_pcb *,pbuf *p,const ip_addr_t *){
+    unsigned h=(pbuf_get_at(p,0)&15)*4;
+    const uint8_t ports[]={0,68,0,67};
+    if(p->len<h+8 || pbuf_memcmp(p,h,ports,sizeof(ports)) || pbuf_remove_header(p,h+8))return 0;
+    lease(nullptr,nullptr,p,nullptr,68);
+    return 1;
 }
 static err_t initInterface(struct netif *n){
     n->name[0]='u';n->name[1]='s';
@@ -167,7 +182,8 @@ static err_t initInterface(struct netif *n){
 }
 static void removeInterface(){
     if(dhcp){udp_remove(dhcp);dhcp=nullptr;}
-    adapter_nat_stop();
+    if(sharedDhcp){raw_remove(sharedDhcp);sharedDhcp=nullptr;}
+    stopRoute();
     netif_set_link_down(&usbNet);
     netif_set_down(&usbNet);
     netif_remove(&usbNet);
@@ -180,13 +196,26 @@ static void configure(void *on){
         if(netif_add(&usbNet,&ip,&mask,IP4_ADDR_ANY4,nullptr,initInterface,tcpip_input)){
             netif_set_up(&usbNet);
             netif_set_link_up(&usbNet);
-            dhcp=udp_new_ip_type(IPADDR_TYPE_V4);
-            if(dhcp)udp_bind_netif(dhcp,&usbNet);
-            if(dhcp && udp_bind(dhcp,IP4_ADDR_ANY,67)==ERR_OK && adapter_nat_start(&usbNet)){
-                ip_set_option(dhcp,SOF_BROADCAST);
-                udp_recv(dhcp,lease,nullptr);
-                active=true;
-            }else removeInterface();
+            if(startRoute(&usbNet)){
+                if(adapter_ap){
+                    sharedDhcp=raw_new_ip_type(IPADDR_TYPE_V4,17);
+                    if(sharedDhcp){
+                        raw_bind_netif(sharedDhcp,&usbNet);
+                        ip_set_option(sharedDhcp,SOF_BROADCAST);
+                        raw_recv(sharedDhcp,usbLease,nullptr);
+                        active=true;
+                    }
+                }else{
+                    dhcp=udp_new_ip_type(IPADDR_TYPE_V4);
+                    if(dhcp)udp_bind_netif(dhcp,&usbNet);
+                    if(dhcp && udp_bind(dhcp,IP4_ADDR_ANY,67)==ERR_OK){
+                        ip_set_option(dhcp,SOF_BROADCAST);
+                        udp_recv(dhcp,lease,nullptr);
+                        active=true;
+                    }
+                }
+            }
+            if(!active)removeInterface();
         }
     }else removeInterface();
     xSemaphoreGive(synced);

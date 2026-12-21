@@ -3,6 +3,8 @@ package dev.dpass
 import android.app.Activity
 import android.text.InputType
 import android.widget.Button
+import android.widget.CheckBox
+import android.view.View
 import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -18,39 +20,92 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
         inputType=InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
     }
     private val state=TextView(a).apply{textSize=16f;setPadding(0,20,0,20);setTextIsSelectable(true)}
+    private fun field(label:String,secret:Boolean=false)=EditText(a).apply{
+        hint=label;isSingleLine=true;isSaveEnabled=false
+        inputType=InputType.TYPE_CLASS_TEXT or (if(secret)InputType.TYPE_TEXT_VARIATION_PASSWORD else InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS)
+    }
+    private val proxy=CheckBox(a).apply{text="Через SOCKS5 • TCP и DNS";isSaveEnabled=false}
+    private val fallback=CheckBox(a).apply{text="Разрешить прямой TCP при сбое прокси (включая DNS)";isSaveEnabled=false}
+    private val auth=CheckBox(a).apply{text="Авторизация по логину и паролю";isSaveEnabled=false}
+    private val host=field("IPv4 сервера SOCKS5")
+    private val port=field("Порт").apply{inputType=InputType.TYPE_CLASS_NUMBER;setText("1080")}
+    private val login=field("Логин • необязательно")
+    private val secret=field("Пароль SOCKS5",true)
+    private val share=CheckBox(a).apply{text="Раздавать по Wi-Fi • DPass-Share";isSaveEnabled=false}
+    private val ap=field("Пароль DPass-Share • 8–32 байта",true)
+    private fun configure(){
+        val name=network.text.toString().toByteArray()
+        val pass=password.text.toString().toByteArray()
+        val reuse=pass.isEmpty() && name.isEmpty()
+        if(!reuse && (name.size !in 1..32 || pass.size !in 8..63)){
+            state.text="SSID: 1–32 байта, пароль: 8–63 байта. Для прежней сети оставьте оба поля пустыми.";return
+        }
+        val use=proxy.isChecked
+        val address=if(use)host.text.toString().trim().split('.').map{it.toIntOrNull()?:-1} else listOf(0,0,0,0)
+        val p=if(use)port.text.toString().toIntOrNull()?:0 else 0
+        if(use && (address.size!=4 || address.any{it !in 0..255} || address[0] !in 1..223 || address[0]==127 || p !in 1..65535)){
+            state.text="Укажите IPv4 сервера и порт 1–65535.";return
+        }
+        fun bytes(v:EditText,on:Boolean)=if(on)v.text.toString().toByteArray() else byteArrayOf()
+        val credentials=use && auth.isChecked
+        val user=bytes(login,credentials);val key=bytes(secret,credentials);val access=bytes(ap,share.isChecked)
+        if(credentials && (user.size !in 1..32 || key.size !in 1..32)){
+            state.text="Для авторизации нужны и логин, и пароль, до 32 байт каждый.";return
+        }
+        if(share.isChecked && access.size !in 8..32){state.text="Введите пароль DPass-Share: 8–32 байта.";return}
+        val fields=listOf(name,pass,user,key,access)
+        val data=ByteArray(13+fields.sumOf{it.size})
+        data[0]=0xfe.toByte();data[1]=if(use && fallback.isChecked)1 else 0
+        address.forEachIndexed{i,v->data[2+i]=v.toByte()}
+        data[6]=(p shr 8).toByte();data[7]=p.toByte()
+        var index=13
+        fields.forEachIndexed{i,v->data[8+i]=v.size.toByte();v.copyInto(data,index);index+=v.size;v.fill(0)}
+        send("CONFIG",data)
+    }
     private fun button(label:String,action:()->Unit){
         view.addView(Button(a).apply{text=label;isAllCaps=false;setOnClickListener{action()}})
     }
     init{
         view.addView(TextView(a).apply{
             val version=a.packageManager.getPackageInfo(a.packageName,0).versionName
-            text="DPass Hub $version • USB Ethernet (RNDIS)\nПри раздаче с телефона выберите 2,4 ГГц и WPA2."
+            text="DPass Hub $version • USB Ethernet / DPass Wi-Fi\nРоутер: 2,4 ГГц и WPA2. Для повторного подключения к сохранённой сети оставьте оба поля пустыми."
         })
         view.addView(network);view.addView(password)
-        button("Передать сеть и подключить"){
-            val name=network.text.toString().toByteArray()
-            val pass=password.text.toString().toByteArray()
-            if(name.size !in 1..32 || pass.size !in 8..63){
-                state.text="SSID: 1–32 байта, пароль: 8–63 байта"
-            }else{
-                val data=byteArrayOf(name.size.toByte(),pass.size.toByte())+name+pass
-                pass.fill(0)
-                send("CONFIG",data)
+        view.addView(share);view.addView(ap);ap.visibility=View.GONE
+        share.setOnCheckedChangeListener{_,v->ap.visibility=if(v)View.VISIBLE else View.GONE}
+        view.addView(proxy)
+        val options=LinearLayout(a).apply{
+            orientation=LinearLayout.VERTICAL;visibility=View.GONE
+            listOf(host,port,auth,login,secret,fallback).forEach{addView(it)}
+            login.visibility=View.GONE;secret.visibility=View.GONE
+            auth.setOnCheckedChangeListener{_,v->
+                login.visibility=if(v)View.VISIBLE else View.GONE
+                secret.visibility=login.visibility
+                if(!v){login.text.clear();secret.text.clear()}
             }
+            addView(TextView(a).apply{text="DNS через TCP 1.1.1.1:53. Остальной UDP, QUIC и внешний ping заблокированы. SOCKS5 сам не шифрует соединение."})
         }
+        view.addView(options)
+        val apply=Button(a).apply{isAllCaps=false;text="Подключить напрямую";setOnClickListener{configure()}}
+        proxy.setOnCheckedChangeListener{_,v->
+            options.visibility=if(v)View.VISIBLE else View.GONE
+            apply.text=if(v)"Подключить через SOCKS5" else "Подключить напрямую"
+            fallback.isChecked=false
+        }
+        view.addView(apply)
         view.addView(state)
         button("Проверить состояние и счётчики"){send("STATUS",null)}
-        button("Включить адаптер"){send("START",null)}
+        button("Повторить последние настройки платы"){send("START",null)}
         button("Выключить адаптер"){send("OFF",null)}
         button("Включить OTA"){send("SHOW",null)}
-        button("Забыть сеть и выключить"){password.text.clear();send("CLEAR",null)}
+        button("Забыть сеть и выключить"){password.text.clear();secret.text.clear();ap.text.clear();send("CLEAR",null)}
         view.addView(TextView(a).apply{
-            text="Без BLE: нажмите RESET, подключитесь к DPass-Net (DPassNet-32), откройте http://192.168.4.1/ • admin / DPassUpdate-32. Введите сеть и включите раздачу телефона после отправки формы.\n\nНастройки хранятся до RESET. Для смены прошивки нажмите «Включить OTA» или RESET, затем OTA → USB Ethernet."
+            text="USB Ethernet: ПК получает интернет по USB, раздача Wi-Fi необязательна. DPass Wi-Fi: включите DPass-Share для раздачи интернета.\n\nНастройки на плате хранятся до RESET. Для обновления нажмите «Включить OTA». В USB Ethernet после RESET доступна DPass-Net (DPassNet-32) • http://192.168.4.1/ • admin / DPassUpdate-32. Веб-форма подключает напрямую."
         })
     }
     fun report(message:String){
         val time=java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.ROOT).format(java.util.Date())
         state.text="$message\n$time"
-        if(message.startsWith("Роутер:"))password.text.clear()
+        if(message.startsWith("Роутер:")){network.text.clear();password.text.clear()}
     }
 }

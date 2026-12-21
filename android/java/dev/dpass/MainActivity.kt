@@ -289,7 +289,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             if (scanning && connection === session) {
                 scanner.stopScan(scannerCallback)
                 scanning = false
-                finishTransfer(if(net)"DP-NET не найден. Установите USB Ethernet через OTA." else if(radio) "Управление не найдено. Для старой прошивки нажмите RESET и обновите её через OTA." else "DPass-S3 не найден. Проверьте прошивку BLE.", session)
+                finishTransfer(if(net)"DP-NET не найден. Установите USB Ethernet или DPass Wi-Fi через OTA." else if(radio) "Управление не найдено. Для старой прошивки нажмите RESET и обновите её через OTA." else "DPass-S3 не найден. Проверьте прошивку BLE.", session)
             }
         }, 20000)
     }
@@ -404,7 +404,12 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         private fun read(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray?,code:Int){
             if(connection!==session)return
             if(code!=0){adapterError(session,g,code);return}
-            if(c.uuid==netConfig){writeSettings(g,c);return}
+            if(c.uuid==netConfig){
+                if(value?.firstOrNull()!=50.toByte()){
+                    finishTransfer("Обновите прошивку USB Ethernet или DPass Wi-Fi до 0.6.0 через OTA.",session);return
+                }
+                writeSettings(g,c);return
+            }
             if(c.uuid!=netState)return
             val raw=value?.toString(Charsets.UTF_8)?.substringBefore('\u0000').orEmpty()
             val s=raw.substringBefore('|')
@@ -413,12 +418,13 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                 "U"->" • USB: ПК подключён, нет запросов RNDIS"
                 "W"->" • USB: ожидание ПК"
                 "F"->" • USB не запущен"
+                "A"->" • DPass Wi-Fi"
                 else->""
             }
             if(s=="CONNECTING" && command!="NET:STATUS"){readStatus(g,1500);return}
             val msg=when(s){
-                "OTA"->"OTA включено • DPass-Net"
-                "HIDDEN"->"OTA включено • скрытая DPass-Net"
+                "OTA"->if(usb.contains("DPass Wi-Fi"))"OTA включено • DPass-Link" else "OTA включено • DPass-Net"
+                "HIDDEN"->if(usb.contains("DPass Wi-Fi"))"OTA включено • скрытая DPass-Link" else "OTA включено • скрытая DPass-Net"
                 "OFF"->"Адаптер и точка выключены"
                 "CLEARED"->"Настройки сети удалены"
                 "CONNECTING"->"Подключение к роутеру…"
@@ -426,6 +432,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                 "WIFI FAILED"->"Не удалось подключиться: проверьте SSID, пароль и 2,4 ГГц"
                 "USB FAILED"->"Ошибка запуска USB Ethernet"
                 "NO CONFIG"->"После RESET передайте настройки роутера"
+                "NEED AP"->"Для DPass Wi-Fi включите раздачу DPass-Share и задайте пароль."
+                "AP FAILED"->"Не удалось запустить точку доступа."
                 else->if(s.startsWith("IP "))"Роутер: ${s.drop(3)}" else "DP-NET: $s"
             }
             val diagnostics=raw.substringAfter('|',"").substringAfter('|',"")

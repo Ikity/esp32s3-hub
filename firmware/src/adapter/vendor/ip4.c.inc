@@ -384,8 +384,8 @@ ip4_forward(struct pbuf *p, struct ip_hdr *iphdr, struct netif *inp)
 #if ESP_LWIP
 #if IP_NAPT
   /* If the output netif uses NAPT, we will not perform NAPT forwarding (because NAPT netif will not search the NAPT table on ip4_input) */
-  if (!adapter_inside || (inp != adapter_inside && netif != adapter_inside)) return;
-  if (netif != adapter_inside) {
+  if (!adapter_inside || proxy_enabled || IS_LAN(inp)==IS_LAN(netif)) return;
+  if (!IS_LAN(netif)) {
     if (ip_napt_forward(p, iphdr, inp, netif) != ERR_OK) {
       adapter_forward_result(1,ERR_RTE);
       return;
@@ -432,15 +432,15 @@ ip4_forward(struct pbuf *p, struct ip_hdr *iphdr, struct netif *inp)
   {
       struct pbuf *q = pbuf_clone(PBUF_LINK, PBUF_RAM, p);
       if (q != NULL) {
-          adapter_forward_result(inp == adapter_inside, netif->output(netif, q, ip4_current_dest_addr()));
+          adapter_forward_result(IS_LAN(inp), netif->output(netif, q, ip4_current_dest_addr()));
           pbuf_free(q);
       } else {
-          adapter_forward_result(inp == adapter_inside, ERR_MEM);
+          adapter_forward_result(IS_LAN(inp), ERR_MEM);
           MIB2_STATS_INC(mib2.ipinaddrerrors);
           MIB2_STATS_INC(mib2.ipindiscards);
       }
   } else {
-    adapter_forward_result(inp == adapter_inside, netif->output(netif, p, ip4_current_dest_addr()));
+    adapter_forward_result(IS_LAN(inp), netif->output(netif, p, ip4_current_dest_addr()));
   }
 #else
   netif->output(netif, p, ip4_current_dest_addr());
@@ -605,11 +605,12 @@ ip4_input(struct pbuf *p, struct netif *inp)
     const int translatable = (IPH_PROTO(iphdr)==IP_PROTO_TCP || IPH_PROTO(iphdr)==IP_PROTO_UDP ||
                               IPH_PROTO(iphdr)==IP_PROTO_ICMP) && p->len >= iphdr_hlen+min_l4 &&
                              !(IPH_OFFSET(iphdr)&PP_HTONS(IP_MF|IP_OFFMASK));
-    if (inp != adapter_inside && ip4_addr_netcmp(&iphdr->dest,netif_ip4_addr(adapter_inside),netif_ip4_netmask(adapter_inside))) {
+    if (!IS_LAN(inp) && (ip4_addr_netcmp(&iphdr->dest,netif_ip4_addr(adapter_inside),netif_ip4_netmask(adapter_inside)) ||
+        (adapter_ap && ip4_addr_netcmp(&iphdr->dest,netif_ip4_addr(adapter_ap),netif_ip4_netmask(adapter_ap))))) {
       pbuf_free(p); return ERR_OK;
     }
-    if (inp == adapter_inside && !translatable) { pbuf_free(p); return ERR_OK; }
-    if (translatable && inp != adapter_inside && ip4_addr_cmp(&iphdr->dest,netif_ip4_addr(inp)))
+    if (IS_LAN(inp) && (!translatable || (proxy_enabled && proxy_input(inp,p)))) { pbuf_free(p); return ERR_OK; }
+    if (!proxy_enabled && translatable && !IS_LAN(inp) && ip4_addr_cmp(&iphdr->dest,netif_ip4_addr(inp)))
       ip_napt_recv(p,iphdr);
   }
 #endif
@@ -1119,6 +1120,7 @@ ip4_output_if_opt_src(struct pbuf *p, const ip4_addr_t *src, const ip4_addr_t *d
 #endif /* IP_FRAG */
 
   LWIP_DEBUGF(IP_DEBUG, ("ip4_output_if: call netif->output()\n"));
+  if (proxy_enabled && IS_LAN(netif)) return proxy_output(netif,p,dest);
   return netif->output(netif, p, dest);
 }
 
