@@ -38,7 +38,7 @@ static void refreshStatus(){
             linked?int(WiFi.RSSI()):0,(unsigned long)linkLosses);
         ethernetStats(msg+used,sizeof(msg)-used);
     }
-    state->setValue(msg);
+    state->setValue(reinterpret_cast<const uint8_t*>(msg),strlen(msg));
 }
 static void report(const char *text){
     snprintf(lastMessage,sizeof(lastMessage),"%s",text);
@@ -129,7 +129,6 @@ static void apply(const AdapterCommand &cmd){
     report("CONNECTING");
 }
 static void maintain(){
-    if(linked)serviceEthernet();
     if(uint32_t(millis()-lastStationCheck)<500)return;
     lastStationCheck=millis();
     auto ip=WiFi.localIP();
@@ -176,7 +175,7 @@ static void setupFallback(){
     web.on("/",HTTP_GET,[](){
         if(!webAccess())return;
         String page=F("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-          "<title>DP-NET 0.5.2</title><h2>DP-NET 0.5.2</h2>USB: ");
+          "<title>DP-NET 0.5.4</title><h2>DP-NET 0.5.4</h2>USB: ");
         page+=adapterUSBStatus();
         page+=F("<p>RNDIS — ПК запросил параметры адаптера. USB — устройство настроено, запросов RNDIS пока нет. "
           "WAIT — нет конфигурации USB. FAIL — USB не запущен.</p>"
@@ -221,6 +220,7 @@ void setup(){
     report(radio.enabled()?"OTA":"AP FAILED");
 }
 void loop(){
+    serviceEthernet();
     ota.tick();
     if(radio.enabled())web.handleClient();
     refreshStatus();

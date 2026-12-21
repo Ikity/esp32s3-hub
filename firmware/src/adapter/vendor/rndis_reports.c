@@ -287,12 +287,11 @@ void rndis_class_set_handler(uint8_t *data, int size)
       {
         rndis_reset_cmplt_t * m;
         m = ((rndis_reset_cmplt_t *)encapsulated_buffer);
-        rndis_state = rndis_uninitialized;
+        rndis_state = oid_packet_filter ? rndis_data_initialized : rndis_initialized;
         m->MessageType = REMOTE_NDIS_RESET_CMPLT;
         m->MessageLength = sizeof(rndis_reset_cmplt_t);
         m->Status = RNDIS_STATUS_SUCCESS;
-        m->AddressingReset = 1; /* Make it look like we did something */
-          /* m->AddressingReset = 0; - Windows halts if set to 1 for some reason */
+        m->AddressingReset = 0; // Packet filter and addressing state are retained.
         rndis_report();
       }
       break;

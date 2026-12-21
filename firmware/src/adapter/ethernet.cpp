@@ -32,7 +32,8 @@ static LinkHealth health;
 static std::atomic<bool> wakePending(false),inFlight(false),rxBlocked(false);
 static std::atomic<uint32_t> received(0),completed(0),dropped(0),usbErrors(0);
 static std::atomic<uint32_t> uplink(0),downlink(0),routeErrors(0),natUsed(0);
-static uint32_t recoveries;
+static uint32_t stalls;
+static std::atomic<uint32_t> opens(0);
 extern "C" void netd_service();
 extern "C" void adapter_usb_error(){++usbErrors;}
 extern "C" void adapter_rx_blocked(bool blocked){rxBlocked=blocked;}
@@ -65,7 +66,7 @@ extern "C" uint16_t tud_network_xmit_cb(uint8_t *dst,void *src,uint16_t size){
     memcpy(dst,src,size);
     return size;
 }
-extern "C" void tud_network_init_cb(void){queried=false;inFlight=false;}
+extern "C" void tud_network_init_cb(void){queried=false;inFlight=false;++opens;}
 extern "C" bool adapter_link_up(){return active.load();}
 extern "C" void adapter_rndis_query(){queried=true;}
 const char *adapterUSBStatus(){
@@ -190,13 +191,6 @@ bool beginAdapterUSB(){
     usbStarted=USB.begin();
     return usbStarted;
 }
-// Force a new media-state query and DHCP negotiation on link changes.
-static void reenumerate(){
-    tud_disconnect();
-    queried=false;
-    delay(350);
-    tud_connect();
-}
 // Refresh both next-hop ARP entries only during actual forwarding.
 // Run in the lwIP thread and do not send probes outside the two local links.
 static void refreshNeighbors(void *){
@@ -212,10 +206,11 @@ static void refreshNeighbors(void *){
 void serviceEthernet(){
     static uint32_t last,lastArp,previousTraffic;
     const uint32_t now=millis();
-    if(!active || uint32_t(now-last)<100)return;
+    if(!usbStarted || uint32_t(now-last)<100)return;
     last=now;
     const bool ready=tud_ready();
     if(ready)wakeUSB();
+    if(!active)return;
     if(ready && uint32_t(now-lastArp)>=15000){
         lastArp=now;
         const uint32_t traffic=uplink.load()+downlink.load();
@@ -223,41 +218,35 @@ void serviceEthernet(){
             previousTraffic=traffic;
     }
     const bool waiting=rxBlocked || inFlight || uxQueueMessagesWaiting(tx)!=0;
-    if(health.stalled(now,ready,waiting,completed.load())){
-        // Keep the STA association, DHCP lease and NAT table intact.
-        ++recoveries;
-        inFlight=false;
-        xQueueReset(tx);
-        reenumerate();
-    }
+    if(health.stalled(now,ready,waiting,completed.load()))++stalls;
 }
 void ethernetStats(char *buffer,size_t size){
-    snprintf(buffer,size,"USB in/out %lu/%lu\nWi-Fi out/in %lu/%lu\nQ %u/8  NAT %lu/192\nDrop %lu  USBerr %lu  IPerr %lu\nUSB reset %lu  RAM %uK",
+    snprintf(buffer,size,"USB in/out %lu/%lu\nWi-Fi out/in %lu/%lu\nQ %u/16  NAT %lu/192\nDrop %lu  USBerr %lu  IPerr %lu\nStall %lu TX %d RXblock %d\nUSB open %lu Up %lus RAM %uK",
         (unsigned long)received.load(),(unsigned long)completed.load(),
         (unsigned long)uplink.load(),(unsigned long)downlink.load(),
         tx?unsigned(uxQueueMessagesWaiting(tx)):0,(unsigned long)natUsed.load(),
         (unsigned long)dropped.load(),(unsigned long)usbErrors.load(),(unsigned long)routeErrors.load(),
-        (unsigned long)recoveries,unsigned(ESP.getFreeHeap()/1024));
+        (unsigned long)stalls,int(inFlight.load()),int(rxBlocked.load()),
+        (unsigned long)opens.load(),millis()/1000,unsigned(ESP.getFreeHeap()/1024));
 }
 void stopEthernet(){
     if(!active.exchange(false))return;
     while(tcpip_callback(configure,nullptr)!=ERR_OK)delay(5);
     xSemaphoreTake(synced,portMAX_DELAY);
     xQueueReset(tx);
-    inFlight=false;
     health=LinkHealth{};
-    reenumerate();
+    wakeUSB();
 }
 bool startEthernet(IPAddress gateway,IPAddress dns){
     if(active)return true;
     if(!beginAdapterUSB())return false;
     if(!synced)synced=xSemaphoreCreateBinary();
-    if(!tx)tx=xQueueCreate(8,sizeof(Frame));
+    if(!tx)tx=xQueueCreate(16,sizeof(Frame));
     if(!tx || !synced)return false;
     for(int i=0;i<4;i++){router[i]=gateway[i];resolver[i]=dns[i];}
     if(tcpip_callback(configure,&usbNet)!=ERR_OK)return false;
     xSemaphoreTake(synced,portMAX_DELAY);
     if(!active)return false;
-    reenumerate();
+    wakeUSB();
     return true;
 }

@@ -23,7 +23,7 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
     }
     init{
         view.addView(TextView(a).apply{
-            text="USB Ethernet • RNDIS\nПри раздаче с телефона выберите 2,4 ГГц и WPA2. Для счётчиков пакетов обновите USB Ethernet через OTA до 0.5.2."
+            text="USB Ethernet • RNDIS\nПри раздаче с телефона выберите 2,4 ГГц и WPA2. Обновите прошивку USB Ethernet через OTA до 0.5.4."
         })
         view.addView(network);view.addView(password)
         button("Передать сеть и подключить"){

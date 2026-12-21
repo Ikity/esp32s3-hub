@@ -112,6 +112,19 @@ static bool retry_out, retry_in;
 static uint16_t retry_len;
 static uint8_t *pending_report;
 static uint16_t report_len;
+extern bool adapter_link_up(void);
+static bool initialized, reply_pending, media_pending, last_link;
+CFG_TUD_MEM_SECTION CFG_TUSB_MEM_ALIGN static uint8_t media_note[8] = {1};
+CFG_TUD_MEM_SECTION CFG_TUSB_MEM_ALIGN static rndis_indicate_status_t media;
+
+// Only the USB task updates this state. A command completion takes priority
+// over a link indication, even when Windows sends KEEPALIVE before GET.
+static void check_media(void)
+{
+  if (!initialized || reply_pending || media_pending || last_link == adapter_link_up()) return;
+  media_pending = true;
+  netd_report(media_note, sizeof(media_note));
+}
 extern void adapter_usb_error(void);
 extern void adapter_tx_done(bool success);
 extern void adapter_tx_poll(void *);
@@ -142,6 +155,7 @@ void netd_service(void)
     do_in_xfer(retry_len ? transmitted : NULL, retry_len);
   if (pending_report && usbd_edpt_ready(0, _netd_itf.ep_notif))
     netd_report(pending_report, report_len);
+  check_media();
   if (can_xmit) adapter_tx_poll(NULL);
 }
 
@@ -168,6 +182,7 @@ void netd_init(void)
   can_xmit = false;
   retry_in = retry_out = false;
   pending_report = NULL;
+  initialized = reply_pending = media_pending = last_link = false;
   adapter_rx_blocked(false);
   tu_memclr(&_netd_itf, sizeof(_netd_itf));
 }
@@ -353,10 +368,23 @@ bool netd_control_xfer_cb (uint8_t rhport, uint8_t stage, tusb_control_request_t
         {
           if (request->bmRequestType_bit.direction == TUSB_DIR_IN)
           {
+            pending_report = NULL;
+            if (!reply_pending)
+            {
+              static uint8_t empty;
+              if (!media_pending) return tud_control_xfer(rhport, request, &empty, 1);
+              media_pending = false;
+              last_link = adapter_link_up();
+              media.MessageType = REMOTE_NDIS_INDICATE_STATUS_MSG;
+              media.MessageLength = sizeof(media);
+              media.Status = last_link ? RNDIS_STATUS_MEDIA_CONNECT : RNDIS_STATUS_MEDIA_DISCONNECT;
+              return tud_control_xfer(rhport, request, &media, sizeof(media));
+            }
             rndis_generic_msg_t *rndis_msg = (rndis_generic_msg_t *) ((void*) notify.rndis_buf);
             uint32_t msglen = tu_le32toh(rndis_msg->MessageLength);
             TU_ASSERT(msglen <= sizeof(notify.rndis_buf));
-            pending_report = NULL;
+            reply_pending = false;
+            if (media_pending) netd_report(media_note, sizeof(media_note));
             tud_control_xfer(rhport, request, notify.rndis_buf, (uint16_t) msglen);
           }
           else
@@ -381,7 +409,15 @@ bool netd_control_xfer_cb (uint8_t rhport, uint8_t stage, tusb_control_request_t
     {
       if ( !_netd_itf.ecm_mode )
       {
+        rndis_generic_msg_t *msg = (rndis_generic_msg_t *)(void*)notify.rndis_buf;
+        if (msg->MessageType == REMOTE_NDIS_INITIALIZE_MSG || msg->MessageType == REMOTE_NDIS_HALT_MSG)
+        {
+          initialized = msg->MessageType == REMOTE_NDIS_INITIALIZE_MSG;
+          media_pending = false;
+          last_link = adapter_link_up();
+        }
         rndis_class_set_handler(notify.rndis_buf, request->wLength);
+        reply_pending = (msg->MessageType & 0x80000000u) != 0;
       }
     }
   }
@@ -486,6 +522,10 @@ void tud_network_xmit(void *ref, uint16_t arg)
     hdr->MessageLength = len;
     hdr->DataOffset = sizeof(rndis_data_packet_t) - offsetof(rndis_data_packet_t, DataOffset);
     hdr->DataLength = len - sizeof(rndis_data_packet_t);
+    // RNDIS short-packet termination: one zero byte outside MessageLength.
+    // Avoid a second endpoint submission for exact multiples of 64 bytes.
+    if (len % CFG_TUD_NET_ENDPOINT_SIZE == 0 && len < sizeof(transmitted))
+      transmitted[len++] = 0;
   }
 
   do_in_xfer(transmitted, len);

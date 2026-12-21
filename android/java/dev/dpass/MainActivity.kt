@@ -406,7 +406,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             if(code!=0){adapterError(session,g,code);return}
             if(c.uuid==netConfig){writeSettings(g,c);return}
             if(c.uuid!=netState)return
-            val raw=value?.toString(Charsets.UTF_8).orEmpty()
+            val raw=value?.toString(Charsets.UTF_8)?.substringBefore('\u0000').orEmpty()
             val s=raw.substringBefore('|')
             val usb=when(raw.substringAfter('|',"").substringBefore('|')){
                 "R"->" • RNDIS: запросы ПК получены"

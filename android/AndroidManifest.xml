@@ -1,4 +1,4 @@
-<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.dpass.hub" android:versionCode="10" android:versionName="0.5.3">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="dev.dpass.hub" android:versionCode="11" android:versionName="0.5.4">
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
