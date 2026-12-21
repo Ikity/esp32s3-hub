@@ -33,12 +33,6 @@ static PeerHealth peer;
 static std::atomic<bool> mediaDown(false);
 static std::atomic<uint32_t> probes(0),pingIn(0),pingOut(0);
 static std::atomic<uint32_t> lastUsbTask(0),lastIpTask(0);
-static std::atomic<uint32_t> pipeTimeouts(0),lastPipe(0);
-extern "C" uint32_t adapter_millis(){return millis();}
-extern "C" void adapter_pipe_timeout(uint16_t offset,uint16_t total){
-    lastPipe=(uint32_t(offset)<<16)|total;
-    ++pipeTimeouts;
-}
 static uint32_t mediaSince,renegotiations;
 static std::atomic<bool> wakePending(false),inFlight(false),rxBlocked(false);
 static std::atomic<uint32_t> received(0),completed(0),dropped(0),usbErrors(0);
@@ -266,10 +260,8 @@ void ethernetStats(char *buffer,size_t size){
         (unsigned long)probes.load(),(unsigned long)renegotiations);
     const uint32_t usb=lastUsbTask.load(),ip=lastIpTask.load(),now=millis();
     size_t used=strlen(buffer);
-    const uint32_t pipe=lastPipe.load();
-    snprintf(buffer+used,size-used,"\nUSB/IP age %lu/%lus\nPipe timeout %lu at %u/%u",
-        (unsigned long)((now-usb)/1000),(unsigned long)((now-ip)/1000),
-        (unsigned long)pipeTimeouts.load(),unsigned(pipe>>16),unsigned(pipe&65535));
+    snprintf(buffer+used,size-used,"\nUSB/IP age %lu/%lus",
+        (unsigned long)((now-usb)/1000),(unsigned long)((now-ip)/1000));
 }
 void stopEthernet(){
     if(!active.exchange(false))return;

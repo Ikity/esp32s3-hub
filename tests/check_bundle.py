@@ -21,6 +21,12 @@ IMAGES = [
 
 
 def verify():
+    # A successful link alone doesn't prove the SDK's legacy USB controller
+    # was replaced. Check the objects providing the actual entry points.
+    link_map = (BUILD / "adapter/firmware.map").read_text()
+    assert "dcd_esp32sx.c.obj" not in link_map
+    for symbol in ("dcd_init", "dcd_edpt_xfer", "dcd_int_handler"):
+        assert re.search(r"\.text\." + symbol + r"\s+0x\w+\s+0x\w+\s+\S*adapter/dwc2\.c\.o", link_map), symbol
     files = {name: DIST / name for name in ("DPass-Hub.apk", "DPass.exe", "dpass-linux-amd64")}
     files["README.md"] = ROOT / "README.md"
     files["adapter-notices.txt"] = ROOT / "android/assets/adapter-notices.txt"
