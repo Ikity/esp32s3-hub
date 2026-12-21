@@ -61,6 +61,32 @@ for auth in [False,True]:
   answer=b'\x12\x34\x81'+b'\0'*9
   msg,res=reply(b'\0\14'+answer if dns else b'world')
   assert any(x[12:20]==target+client and (x[28:]==answer if dns else tcpdata(x)==b'world') for x in res),res
+  if not dns:
+   localack=la+5
+   inp('l',client,target,40000,443,206,localack,16)
+   # Grow the downstream congestion window first; otherwise TCP's initial
+   # cwnd accidentally masks an application that over-buffers.
+   for _ in range(12):
+    _,res=reply(b'x'*1000)
+    content=b''.join(tcpdata(x) for x in res)
+    assert content==b'x'*1000
+    localack+=len(content)
+    inp('l',client,target,40000,443,206,localack,16)
+   # Stop ACKing while the proxy delivers 4 kB. Only 2 kB may be queued
+   # toward the slow client. Then acknowledge and verify the exact stream.
+   delivered=bytearray()
+   payload=b''.join(bytes([i])*1000 for i in range(4))
+   for i in range(4):
+    _,res=reply(payload[i*1000:(i+1)*1000])
+    delivered.extend(b''.join(tcpdata(x) for x in res))
+   assert len(delivered)<=2048,len(delivered)
+   while len(delivered)<len(payload):
+    ack=localack+len(delivered)
+    res=inp('l',client,target,40000,443,206,ack,16)+io('t30')+io('t250')
+    more=b''.join(tcpdata(x) for x in res if x[16:20]==client)
+    assert more,'relay did not resume after client ACK'
+    delivered.extend(more)
+   assert delivered==payload
   m.stdin.close();assert m.wait()==0
   print('auth',auth,'dns',dns,'OK')
 for fallback in [False,True]:
@@ -75,3 +101,14 @@ for fallback in [False,True]:
  assert any(x[16:20]==target for x in res)==fallback,res
  m.stdin.close();assert m.wait()==0
  print('fallback',fallback,'OK')
+m=sp.Popen(['./mock'],text=True,stdin=sp.PIPE,stdout=sp.PIPE)
+for i in range(6):
+ syn,=inp('l',client,target,41000+i,443,200,0,2)
+ assert syn[33]&18==18
+refused,=inp('l',client,target,42000,443,300,0,2)
+assert refused[33]&20==20 and s.unpack('!I',refused[28:32])[0]==301
+io('t10001')
+syn,=inp('l',client,target,42000,443,300,0,2)
+assert syn[33]&18==18
+m.stdin.close();assert m.wait()==0
+print('capacity rejection and recovery OK')

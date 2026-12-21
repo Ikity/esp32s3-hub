@@ -8,6 +8,7 @@
 #include <lwip/timeouts.h>
 #include <lwip/ip4.h>
 #include <lwip/sys.h>
+#include <lwip/priv/tcp_priv.h>
 
 // All PCBs, translation records and timers belong to the lwIP thread.
 // No socket task, blocking connect, or protocol parser in the USB callback.
@@ -52,6 +53,7 @@ struct End {
     tcp_pcb *pcb;
     pbuf *pending;
     uint16_t offset;
+    uint16_t outstanding, control;
     bool eof, fin;
 };
 struct Flow {
@@ -69,6 +71,8 @@ RouteSettings config;
 tcp_pcb *listener;
 uint16_t nextKey = 1024;
 std::atomic<unsigned> success, errors, bypass, answers, busy;
+std::atomic<unsigned> active, negotiating, waitingBytes;
+std::atomic<uint32_t> bytesUp,bytesDown;
 std::atomic<const char *> status("idle");
 
 void release(End &e) {
@@ -76,6 +80,7 @@ void release(End &e) {
         tcp_arg(e.pcb, nullptr);
         tcp_err(e.pcb, nullptr);
         tcp_recv(e.pcb, nullptr);
+        tcp_sent(e.pcb,nullptr);
         tcp_abort(e.pcb);
     }
     if (e.pending)
@@ -101,7 +106,22 @@ void broken(void *arg, err_t) {
     fail(*e.flow, "TCP reset");
 }
 bool sendBytes(End &e, const void *data, uint16_t n) {
-    return e.pcb && tcp_write(e.pcb, data, n, TCP_WRITE_FLAG_COPY) == ERR_OK;
+    if(!e.pcb || tcp_write(e.pcb,data,n,TCP_WRITE_FLAG_COPY)!=ERR_OK)return false;
+    e.outstanding+=n;
+    e.control+=n;
+    return true;
+}
+err_t acknowledged(void *arg,tcp_pcb *,u16_t len){
+    auto &e=*(End*)arg;
+    unsigned control=len<e.control?len:e.control;
+    e.control-=control;
+    e.outstanding=e.outstanding>len?e.outstanding-len:0;
+    unsigned payload=len-control;
+    auto &other=&e==&e.flow->local?e.flow->remote:e.flow->local;
+    // Grant receive credit only after the other peer ACKs relayed bytes.
+    if(payload && other.pcb)tcp_recved(other.pcb,payload);
+    e.flow->last=sys_now();
+    return ERR_OK;
 }
 void request(Flow &f) {
     uint8_t b[70];
@@ -158,20 +178,22 @@ void pump(End &from, End &to) {
     if (!to.pcb || !from.flow->connected || from.flow->failed)
         return;
     bool queued = false;
-    while (from.pending && tcp_sndbuf(to.pcb)) {
+    while (from.pending && tcp_sndbuf(to.pcb) && to.outstanding<2048) {
         static uint8_t buf[1024]; // lwIP callbacks share a small TCP/IP task stack
         unsigned n = from.pending->tot_len - from.offset;
         if (n > sizeof(buf))
             n = sizeof(buf);
         if (n > tcp_sndbuf(to.pcb))
             n = tcp_sndbuf(to.pcb);
+        if(n>2048-to.outstanding)n=2048-to.outstanding;
         pbuf_copy_partial(from.pending, buf, n, from.offset);
         if (!sendBytes(to, buf, n))
             break;
+        to.control-=n;
         queued = true;
         from.offset += n;
-        if (from.pcb)
-            tcp_recved(from.pcb, n);
+        if(&from==&from.flow->local)bytesUp+=n;
+        else bytesDown+=n;
         from.flow->last = sys_now();
         if (from.offset == from.pending->tot_len) {
             pbuf_free(from.pending);
@@ -200,6 +222,7 @@ err_t received(void *arg, tcp_pcb *pcb, pbuf *p, err_t err) {
             tcp_arg(pcb, nullptr);
             tcp_err(pcb, nullptr);
             tcp_recv(pcb, nullptr);
+            tcp_sent(pcb,nullptr);
             end.pcb = nullptr;
         }
         return ERR_OK;
@@ -267,6 +290,7 @@ void attach(Flow &f, End &e, tcp_pcb *pcb) {
     tcp_arg(pcb, &e);
     tcp_err(pcb, broken);
     tcp_recv(pcb, received);
+    tcp_sent(pcb,acknowledged);
     tcp_nagle_disable(pcb);
 }
 void dial(Flow &f) {
@@ -302,9 +326,14 @@ err_t acceptClient(void *, tcp_pcb *pcb, err_t err) {
     return ERR_ABRT;
 }
 void tick(void *) {
+    unsigned count=0,handshakes=0,buffered=0;
     for (auto &f : flows) {
         if (!f.lan)
             continue;
+        ++count;
+        if(!f.connected)++handshakes;
+        for(End *e:{&f.local,&f.remote})
+            buffered+=e->outstanding+(e->pending?e->pending->tot_len-e->offset:0);
         if (f.dns && f.remote.fin) {
             reset(f);
             continue;
@@ -334,6 +363,7 @@ void tick(void *) {
                 tcp_arg(e->pcb, nullptr);
                 tcp_err(e->pcb, nullptr);
                 tcp_recv(e->pcb, nullptr);
+                tcp_sent(e->pcb,nullptr);
                 if (tcp_close(e->pcb) != ERR_OK)
                     tcp_abort(e->pcb);
                 e->pcb = nullptr;
@@ -341,6 +371,7 @@ void tick(void *) {
             reset(f);
         }
     }
+    active=count;negotiating=handshakes;waitingBytes=buffered;
     sys_timeout(25, tick, nullptr);
 }
 } // namespace
@@ -359,6 +390,8 @@ bool proxyStart(const RouteSettings &settings) {
     }
     tcp_accept(listener, acceptClient);
     config = settings;
+    active=negotiating=waitingBytes=0;
+    bytesUp=bytesDown=0;
     success = errors = bypass = answers = busy = 0;
     status = "idle";
     proxy_enabled = 1;
@@ -377,8 +410,10 @@ void proxyStop() {
     proxy_enabled = 0;
 }
 void proxyStats(char *text, size_t size) {
-    snprintf(text, size, "SOCKS5 %s OK %u DNS %u Err %u Full %u Direct %u", status.load(), success.load(),
-             answers.load(), errors.load(), busy.load(), bypass.load());
+    snprintf(text, size, "SOCKS5 %s OK %u DNS %u Err %u Full %u Direct %u\nFlows %u/8 Handshake %u Buf %u\nTCP up/down %lu/%lu",
+             status.load(), success.load(), answers.load(), errors.load(), busy.load(), bypass.load(),
+             active.load(),negotiating.load(),waitingBytes.load(),
+             (unsigned long)bytesUp.load(),(unsigned long)bytesDown.load());
 }
 
 int proxy_input(netif *lan, pbuf *p) {
@@ -417,8 +452,30 @@ int proxy_input(netif *lan, pbuf *p) {
         }
     }
     if (!slot) {
-        ++busy;
-        return 1;
+        // ACKs from closed flows aren't new capacity failures.
+        if(!dns && (tcp[13]&0x17)!=2)return 1;
+        if(!dns){
+            Flow *idle=nullptr;
+            for(int i=0;i<streamLimit;i++){
+                auto &old=flows[i];
+                if(!old.connected || old.failed || old.local.pending || old.remote.pending ||
+                   old.local.outstanding || old.remote.outstanding || uint32_t(sys_now()-old.last)<20000)continue;
+                if(!idle || uint32_t(sys_now()-old.last)>uint32_t(sys_now()-idle->last))idle=&old;
+            }
+            if(idle){reset(*idle);slot=idle;}
+        }
+        if(!slot){
+            ++busy;
+            if(!dns){
+                ip_addr_t local,remote;
+                ip_addr_set_ip4_u32(&local,dst);ip_addr_set_ip4_u32(&remote,src);
+                uint32_t seq;
+                memcpy(&seq,tcp+4,4);
+                // Refuse new connections promptly rather than blackholing SYNs.
+                tcp_rst(nullptr,0,lwip_ntohl(seq)+1,&local,&remote,dport,sport);
+            }
+            return 1;
+        }
     }
     Flow &f = *slot;
     if (!f.lan) {

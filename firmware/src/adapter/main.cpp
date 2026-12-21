@@ -8,7 +8,7 @@
 #include <esp_netif_net_stack.h>
 #include <lwip/tcpip.h>
 #if ARDUINO_USB_MODE
-#define NET_VERSION "0.6.2 Wi-Fi"
+#define NET_VERSION "0.6.3 Wi-Fi"
 void wifiTransferSetup();
 void wifiTransferTick(ApControl &);
 bool wifiTransferBusy();
@@ -35,7 +35,7 @@ bool startEthernet(IPAddress,IPAddress){return changeRoute(true);}
 void stopEthernet(){if(routeOK){changeRoute(false);routeOK=false;}}
 void serviceEthernet(){}
 #else
-#define NET_VERSION "0.6.2 DWC2"
+#define NET_VERSION "0.6.3 DWC2"
 static void networkChanged(bool){}
 static bool wifiTransferBusy(){return false;}
 #endif
@@ -65,7 +65,7 @@ static char lastMessage[24];
 static uint32_t webStart=0;
 static bool delayed=false;
 static portMUX_TYPE statusLock=portMUX_INITIALIZER_UNLOCKED;
-static char snapshot[384];
+static char snapshot[448];
 static uint32_t snapshotTime;
 
 // Reuse the encrypted configuration characteristic so bonded Android devices
@@ -124,7 +124,7 @@ static void refreshStatus(){
     if(lastUsb && !strcmp(usb,lastUsb) && uint32_t(millis()-updated)<1000)return;
     updated=millis();
     lastUsb=usb;
-    char msg[384];
+    char msg[448];
     int used=snprintf(msg,sizeof(msg),"%s|%c|DP-NET " NET_VERSION,lastMessage,usb[0]);
     if(station){
         used+=snprintf(msg+used,sizeof(msg)-used,"  RSSI %d dBm  Wi-Fi loss %lu\n",
@@ -172,7 +172,7 @@ class Control:public NimBLECharacteristicCallbacks {
         }
         // NimBLE runs independently of the Arduino loop. Even a blocked
         // loop must not present an old snapshot as a current reading.
-        char msg[448];
+        char msg[512];
         portENTER_CRITICAL(&statusLock);
         strcpy(msg,snapshot);
         uint32_t captured=snapshotTime;
@@ -235,7 +235,7 @@ static void bleStart(){
     // A nonempty encrypted read completes pairing before any password bytes.
     config->setValue("3S");
     config->setCallbacks(&control);
-    state=svc->createCharacteristic(stateId,NIMBLE_PROPERTY::READ,448);
+    state=svc->createCharacteristic(stateId,NIMBLE_PROPERTY::READ,512);
     state->setCallbacks(&control);
     report("BOOT");
     svc->start();
