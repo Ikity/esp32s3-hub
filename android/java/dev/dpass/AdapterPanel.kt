@@ -28,6 +28,7 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
     }
     private val proxy=CheckBox(a).apply{text="Через SOCKS5 • TCP и DNS";isSaveEnabled=false}
     private val fallback=CheckBox(a).apply{text="Разрешить прямой TCP при сбое прокси (включая DNS)";isSaveEnabled=false}
+    private val directPing=CheckBox(a).apply{text="Разрешить внешний ping напрямую, мимо SOCKS5";isSaveEnabled=false}
     private val auth=CheckBox(a).apply{text="Авторизация по логину и паролю";isSaveEnabled=false}
     private val host=field("IPv4 сервера SOCKS5")
     private val gateway=CheckBox(a).apply{text="SOCKS5 на шлюзе / телефоне • адрес автоматически";isSaveEnabled=false}
@@ -39,7 +40,7 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
     private val profile=NetworkProfile(a)
     private val texts=mapOf("ssid" to network,"wifi" to password,"host" to host,"port" to port,
         "login" to login,"secret" to secret,"ap" to ap)
-    private val flags=linkedMapOf("share" to share,"proxy" to proxy,"auth" to auth,"fallback" to fallback,"gateway" to gateway)
+    private val flags=linkedMapOf("share" to share,"proxy" to proxy,"auth" to auth,"fallback" to fallback,"gateway" to gateway,"directPing" to directPing)
     private var lastSaved=""
     private fun serialize()=JSONObject().apply{
         texts.forEach{(key,field)->put(key,field.text.toString())}
@@ -106,6 +107,7 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
         val data=ByteArray(13+fields.sumOf{it.size})
         data[0]=0xfe.toByte();data[1]=if(use && fallback.isChecked)1 else 0
         if(use && gateway.isChecked)data[1]=(data[1].toInt() or 2).toByte()
+        if(use && directPing.isChecked)data[1]=(data[1].toInt() or 4).toByte()
         address.forEachIndexed{i,v->data[2+i]=v.toByte()}
         data[6]=(p shr 8).toByte();data[7]=p.toByte()
         var index=13
@@ -128,7 +130,7 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
         view.addView(proxy)
         val options=LinearLayout(a).apply{
             orientation=LinearLayout.VERTICAL;visibility=View.GONE
-            listOf(gateway,host,port,auth,login,secret,fallback).forEach{addView(it)}
+            listOf(gateway,host,port,auth,login,secret,fallback,directPing).forEach{addView(it)}
             gateway.setOnCheckedChangeListener{_,v->host.isEnabled=!v}
             addView(TextView(a).apply{text="Для прокси на телефоне-раздатчике включите автоматический адрес. На телефоне разрешите доступ к SOCKS5 из локальной сети. Ручной адрес сохранится."})
             login.visibility=View.GONE;secret.visibility=View.GONE
@@ -136,14 +138,14 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
                 login.visibility=if(v)View.VISIBLE else View.GONE
                 secret.visibility=login.visibility
             }
-            addView(TextView(a).apply{text="DNS через TCP 1.1.1.1:53. Остальной UDP, QUIC и внешний ping заблокированы. SOCKS5 сам не шифрует соединение."})
+            addView(TextView(a).apply{text="DNS через TCP 1.1.1.1:53. Остальной UDP и QUIC заблокированы. Внешний ping доступен только напрямую и не проверяет прокси. SOCKS5 сам не шифрует соединение."})
         }
         view.addView(options)
         val apply=Button(a).apply{isAllCaps=false;text="Подключить напрямую";setOnClickListener{configure()}}
         proxy.setOnCheckedChangeListener{_,v->
             options.visibility=if(v)View.VISIBLE else View.GONE
             apply.text=if(v)"Подключить через SOCKS5" else "Подключить напрямую"
-            if(!v)fallback.isChecked=false
+            if(!v){fallback.isChecked=false;directPing.isChecked=false}
         }
         view.addView(apply)
         view.addView(state)

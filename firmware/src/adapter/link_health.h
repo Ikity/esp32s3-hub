@@ -1,6 +1,27 @@
 #pragma once
 #include <stdint.h>
 
+// Media changes cannot release a transfer still owned by the controller.
+// One last-resort detach per outage; only a sustained recovery rearms it.
+class BulkHealth {
+    uint32_t previous=0,since=0,resetAt=0,resetCount=0;
+    bool waiting=false,locked=false;
+public:
+    bool reconnect(uint32_t now,bool ready,bool blocked,uint32_t completed){
+        if(locked && uint32_t(now-resetAt)>=120000 && uint32_t(completed-resetCount)>=64)
+            locked=false;
+        if(!ready || !blocked || previous!=completed || locked){
+            previous=completed;
+            waiting=false;
+            return false;
+        }
+        if(!waiting){waiting=true;since=now;}
+        if(uint32_t(now-since)<12000)return false;
+        locked=true;resetCount=completed;resetAt=now;waiting=false;
+        return true;
+    }
+};
+
 // One media renegotiation per outage. Require a previously responsive PC
 // and three unanswered ARP probes, or a confirmed transmit stall.
 class PeerHealth {

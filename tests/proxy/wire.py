@@ -112,3 +112,30 @@ syn,=inp('l',client,target,42000,443,300,0,2)
 assert syn[33]&18==18
 m.stdin.close();assert m.wait()==0
 print('capacity rejection and recovery OK')
+def ping(dst,kind=8):
+ body=s.pack('!BBHHH',kind,0,0,4,1)+b'test'
+ body=body[:2]+s.pack('!H',checksum(body))+body[4:]
+ ip=s.pack('!BBHHHBBH',69,0,20+len(body),0,0,64,1,0)+client+dst
+ return ip[:10]+s.pack('!H',checksum(ip))+ip[12:]+body
+for direct in [False,True]:
+ m=sp.Popen(['./mock','auth','fallback']+['icmp']*direct,text=True,stdin=sp.PIPE,stdout=sp.PIPE)
+ for addr in [socket.inet_aton('192.168.77.1'),wan]:
+  answer,=io('l '+ping(addr).hex())
+  assert answer[20]==0 and answer[12:20]==addr+client
+ ext=socket.inet_aton('8.8.8.8')
+ assert bool(io('l '+ping(ext).hex()))==direct
+ assert not io('l '+ping(ext,3).hex())
+ assert not inp('l',client,target,40000,443,0,0,0,query,True)
+ m.stdin.close();assert m.wait()==0
+ print('ICMP policy',direct,'OK')
+m=sp.Popen(['./mock'],text=True,stdin=sp.PIPE,stdout=sp.PIPE)
+for i in range(8):
+ res=inp('l',client,target,43000+i,53,0,0,0,query,True)
+ assert len(res)==(1 if i<2 else 0)
+ if not i:first=res[0]
+wp,port,ws=s.unpack('!HHI',first[20:28])
+inp('w',server,wan,1080,wp,0,ws+1,20)
+res=io('t30')
+assert any(x[16:20]==server and x[33]==2 for x in res)
+m.stdin.close();assert m.wait()==0
+print('DNS burst queue OK')

@@ -2,6 +2,20 @@
 #include <cassert>
 
 int main(){
+    BulkHealth bulk;
+    assert(!bulk.reconnect(0,true,true,100));
+    assert(!bulk.reconnect(11000,true,true,101)); // progress resets timer
+    assert(!bulk.reconnect(12000,true,true,101));
+    assert(!bulk.reconnect(23999,true,true,101));
+    assert(bulk.reconnect(24000,true,true,101));
+    assert(!bulk.reconnect(25000,false,false,101));
+    assert(!bulk.reconnect(300000,true,true,101));
+    assert(!bulk.reconnect(320000,true,true,101)); // cannot loop on failed reconnect
+    assert(!bulk.reconnect(330000,true,true,165));
+    assert(!bulk.reconnect(330100,true,true,165));
+    assert(!bulk.reconnect(350000,false,true,165)); // suspend
+    assert(!bulk.reconnect(UINT32_MAX-1000,true,true,165));
+    assert(bulk.reconnect(10999,true,true,165));
     PeerHealth peer;
     assert(!peer.recover(true,0,10,false)); // no host yet
     assert(!peer.recover(true,1,11,false));

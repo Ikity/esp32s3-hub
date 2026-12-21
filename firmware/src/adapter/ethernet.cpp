@@ -30,9 +30,16 @@ struct Frame {uint16_t size; uint8_t bytes[1514];};
 static Frame producer,consumer;
 static QueueHandle_t tx;
 static LinkHealth health;
+static BulkHealth bulk;
+static uint8_t bulkEndpoint;
+static uint32_t reconnects,detachedAt;
+static std::atomic<bool> detached(false),probeRequested(false);
+static std::atomic<uint32_t> bulkState(0);
+extern "C" uint32_t adapter_bulk_probe(uint8_t);
 static PeerHealth peer;
 static std::atomic<bool> mediaDown(false);
 static std::atomic<uint32_t> probes(0),pingIn(0),pingOut(0);
+static std::atomic<uint32_t> localIn(0),localOut(0);
 static std::atomic<uint32_t> lastUsbTask(0),lastIpTask(0);
 static uint32_t mediaSince,renegotiations;
 static std::atomic<bool> wakePending(false),inFlight(false),rxBlocked(false);
@@ -56,14 +63,18 @@ extern "C" void adapter_nat_count(uint32_t n){natUsed=n;}
 static void usbWake(void *){
     lastUsbTask=millis();
     wakePending=false;
-    if(tud_ready())netd_service();
+    if(tud_ready() && !detached){
+        if(probeRequested.exchange(false) && inFlight)
+            bulkState=adapter_bulk_probe(bulkEndpoint);
+        netd_service();
+    }
 }
 static void wakeUSB(){
     if(!wakePending.exchange(true))usbd_defer_func(usbWake,nullptr,false);
 }
 
 extern "C" void adapter_tx_poll(void *){
-    if(active && tud_ready() && tud_network_can_xmit(1514) &&
+    if(active && !detached && tud_ready() && tud_network_can_xmit(1514) &&
        xQueueReceive(tx,&consumer,0)==pdTRUE){
         inFlight=true;
         tud_network_xmit(consumer.bytes,consumer.size);
@@ -90,7 +101,10 @@ extern "C" bool tud_network_recv_cb(const uint8_t *data,uint16_t len){
     if(!active || len<14 || len>1514)return false;
     if(data[12]!=8 || (data[13]!=0 && data[13]!=6))return false;
     ++received;
-    if(echoPacket(data,len,8))++pingIn;
+    if(echoPacket(data,len,8)){
+        if(!memcmp(data+30,router,4))++localIn;
+        else ++pingIn;
+    }
     auto p=pbuf_alloc(PBUF_RAW,len,PBUF_RAM);
     if(p){
         if(pbuf_take(p,data,len)!=ERR_OK || tcpip_input(p,&usbNet)!=ERR_OK){
@@ -101,10 +115,13 @@ extern "C" bool tud_network_recv_cb(const uint8_t *data,uint16_t len){
     return false; // frame copied; have the driver re-arm OUT immediately
 }
 static err_t transmit(struct netif *,struct pbuf *p){
-    if(!active || !tud_ready() || p->tot_len>sizeof(producer.bytes))return ERR_IF;
+    if(!active || detached || !tud_ready() || p->tot_len>sizeof(producer.bytes))return ERR_IF;
     producer.size=pbuf_copy_partial(p,producer.bytes,p->tot_len,0);
     if(xQueueSend(tx,&producer,0)!=pdTRUE){++dropped;return ERR_MEM;}
-    if(echoPacket(producer.bytes,producer.size,0))++pingOut;
+    if(echoPacket(producer.bytes,producer.size,0)){
+        if(!memcmp(producer.bytes+26,router,4))++localOut;
+        else ++pingOut;
+    }
     // The completion callback drains the queue. Do not fill the USB event
     // queue with one redundant deferred callback per Ethernet packet.
     if(!inFlight)wakeUSB();
@@ -114,6 +131,7 @@ static err_t transmit(struct netif *,struct pbuf *p){
 static uint16_t descriptors(uint8_t *dst,uint8_t *itf){
     uint8_t notif=tinyusb_get_free_in_endpoint(),data=tinyusb_get_free_duplex_endpoint();
     if(!notif || !data)return 0;
+    bulkEndpoint=data;
     const uint8_t desc[]={TUD_RNDIS_DESCRIPTOR(*itf,4,uint8_t(0x80|notif),8,data,uint8_t(0x80|data),64)};
     *itf+=2;
     memcpy(dst,desc,sizeof(desc));
@@ -254,8 +272,25 @@ void serviceEthernet(){
     const uint32_t now=millis();
     if(!usbStarted || uint32_t(now-last)<100)return;
     last=now;
+    if(detached){
+        if(uint32_t(now-detachedAt)>=500){
+            tud_connect();
+            detached=false;
+        }
+        return;
+    }
     const bool ready=tud_ready();
     if(ready)wakeUSB();
+    if(bulk.reconnect(now,ready && active && queried,
+                      inFlight && uxQueueMessagesWaiting(tx)>=8,completed.load())){
+        detached=true;
+        detachedAt=now;
+        ++reconnects;
+        tud_disconnect();
+        xQueueReset(tx);
+        // netd_open resets the transfer state after host enumeration.
+        return;
+    }
     if(!active)return;
     if(mediaDown){
         if(uint32_t(now-mediaSince)>=1500)mediaDown=false;
@@ -267,7 +302,7 @@ void serviceEthernet(){
     }
     const bool waiting=rxBlocked || inFlight || uxQueueMessagesWaiting(tx)!=0;
     const bool stalled=health.stalled(now,ready,waiting,completed.load());
-    if(stalled)++stalls;
+    if(stalled){++stalls;probeRequested=true;}
     if(peer.recover(ready && queried,received.load(),probes.load(),stalled)){
         // Request a fresh link negotiation without detaching the USB device
         // or overwriting an endpoint buffer that the controller still owns.
@@ -278,18 +313,20 @@ void serviceEthernet(){
     }
 }
 void ethernetStats(char *buffer,size_t size){
-    snprintf(buffer,size,"USB in/out %lu/%lu\nWi-Fi out/in %lu/%lu\nQ %u/16  NAT %lu/192\nDrop %lu  USBerr %lu  IPerr %lu\nStall %lu TX %d RXblock %d\nUSB open %lu Up %lus RAM %uK\nPing %lu/%lu ARP %lu Relink %lu",
+    snprintf(buffer,size,"USB %lu/%lu WiFi %lu/%lu\nQ %u/16 NAT %lu Drop %lu USBerr %lu IPerr %lu\nStall %lu TX %d RXblock %d\nOpen %lu Up %lus RAM %uK\nPing %u.%u.%u.1 %lu/%lu Other %lu/%lu\nARP %lu Relink %lu",
         (unsigned long)received.load(),(unsigned long)completed.load(),
         (unsigned long)uplink.load(),(unsigned long)downlink.load(),
         tx?unsigned(uxQueueMessagesWaiting(tx)):0,(unsigned long)natUsed.load(),
         (unsigned long)dropped.load(),(unsigned long)usbErrors.load(),(unsigned long)routeErrors.load(),
         (unsigned long)stalls,int(inFlight.load()),int(rxBlocked.load()),
         (unsigned long)opens.load(),millis()/1000,unsigned(ESP.getFreeHeap()/1024),
+        router[0],router[1],router[2],(unsigned long)localIn.load(),(unsigned long)localOut.load(),
         (unsigned long)pingIn.load(),(unsigned long)pingOut.load(),
         (unsigned long)probes.load(),(unsigned long)renegotiations);
     const uint32_t usb=lastUsbTask.load(),ip=lastIpTask.load(),now=millis();
     size_t used=strlen(buffer);
-    snprintf(buffer+used,size-used,"\nUSB/IP age %lu/%lus",
+    snprintf(buffer+used,size-used,"\nUSB reset %lu EP %lx\nUSB/IP age %lu/%lus",
+        (unsigned long)reconnects,(unsigned long)bulkState.load(),
         (unsigned long)((now-usb)/1000),(unsigned long)((now-ip)/1000));
 }
 void stopEthernet(){

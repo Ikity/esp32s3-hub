@@ -14,6 +14,7 @@
 // No socket task, blocking connect, or protocol parser in the USB callback.
 struct netif *adapter_ap;
 int proxy_enabled;
+int proxy_direct_ping;
 extern "C" int adapter_nat_start(netif *);
 extern "C" void adapter_nat_stop();
 static RouteSettings planned;
@@ -47,6 +48,7 @@ namespace {
 constexpr uint16_t listenerPort = 45231;
 constexpr int streamLimit = 6;
 constexpr int dnsLimit = 2;
+constexpr int dnsBacklog = 6;
 struct Flow;
 struct End {
     Flow *flow;
@@ -66,12 +68,13 @@ struct Flow {
     uint8_t *message;
     uint16_t size, received, id;
 };
-Flow flows[streamLimit + dnsLimit];
+Flow flows[streamLimit + dnsLimit + dnsBacklog];
 RouteSettings config;
 tcp_pcb *listener;
 uint16_t nextKey = 1024;
 std::atomic<unsigned> success, errors, bypass, answers, busy;
 std::atomic<unsigned> active, negotiating, waitingBytes;
+std::atomic<unsigned> dnsBusy, dnsQueued;
 std::atomic<uint32_t> bytesUp,bytesDown;
 std::atomic<const char *> status("idle");
 
@@ -371,6 +374,28 @@ void tick(void *) {
             reset(f);
         }
     }
+    unsigned running=0,waiting=0;
+    for(auto &f:flows){
+        if(!f.lan || !f.dns)continue;
+        if(f.remote.pcb)++running;
+        else ++waiting;
+    }
+    // The SDK limits active TCP PCBs. Queue short DNS bursts rather than
+    // consuming the slots needed for both halves of each TCP tunnel.
+    while(running<dnsLimit && waiting){
+        Flow *oldest=nullptr;
+        const uint32_t now=sys_now();
+        for(auto &f:flows){
+            if(!f.lan || !f.dns || f.remote.pcb || f.failed)continue;
+            if(!oldest || now-f.last>now-oldest->last)oldest=&f;
+        }
+        if(!oldest)break;
+        --waiting;
+        if(now-oldest->last>3000){++dnsBusy;reset(*oldest);continue;}
+        dial(*oldest);
+        ++running;
+    }
+    dnsQueued=waiting;
     active=count;negotiating=handshakes;waitingBytes=buffered;
     sys_timeout(25, tick, nullptr);
 }
@@ -390,7 +415,9 @@ bool proxyStart(const RouteSettings &settings) {
     }
     tcp_accept(listener, acceptClient);
     config = settings;
+    proxy_direct_ping=settings.directPing;
     active=negotiating=waitingBytes=0;
+    dnsBusy=dnsQueued=0;
     bytesUp=bytesDown=0;
     success = errors = bypass = answers = busy = 0;
     status = "idle";
@@ -407,11 +434,13 @@ void proxyStop() {
     tcp_close(listener);
     listener = nullptr;
     config = {};
+    proxy_direct_ping=0;
     proxy_enabled = 0;
 }
 void proxyStats(char *text, size_t size) {
-    snprintf(text, size, "SOCKS5 %s OK %u DNS %u Err %u Full %u Direct %u\nFlows %u/8 Handshake %u Buf %u\nTCP up/down %lu/%lu",
-             status.load(), success.load(), answers.load(), errors.load(), busy.load(), bypass.load(),
+    snprintf(text, size, "SOCKS5 %s OK %u DNS %u Err %u Direct %u\nFull TCP/DNS %u/%u Wait %u\nFlows %u HS %u Buf %u\nTCP up/down %lu/%lu",
+             status.load(), success.load(), answers.load(), errors.load(), bypass.load(),
+             busy.load(),dnsBusy.load(),dnsQueued.load(),
              active.load(),negotiating.load(),waitingBytes.load(),
              (unsigned long)bytesUp.load(),(unsigned long)bytesDown.load());
 }
@@ -431,22 +460,31 @@ int proxy_input(netif *lan, pbuf *p) {
     bool dns = ip[9] == 17 && read16(tcp + 2) == 53;
     if (!dns && dst == gw->addr)
         return ip[9] == 6 && read16(tcp + 2) == listenerPort;
+    if(ip[9]==1){
+        if(tcp[0]!=8 || tcp[1]!=0)return 1;
+        if(netif_default && dst==netif_ip4_addr(netif_default)->addr)return 0;
+        return !proxy_direct_ping;
+    }
     if (ip[16] >= 224 || ip[16] == 127 || !ip[16])
         return 0; // local multicast; forwarding disabled
     if (!dns && ip[9] != 6)
         return 1;
     auto sport = read16(tcp), dport = read16(tcp + 2);
     Flow *slot = nullptr;
-    for (int i = dns ? streamLimit : 0; i < (dns ? streamLimit + dnsLimit : streamLimit); ++i) {
+    unsigned dnsRunning=0;
+    for (int i = dns ? streamLimit : 0; i < (dns ? streamLimit + dnsLimit + dnsBacklog : streamLimit); ++i) {
         Flow &f = flows[i];
         if (!f.lan) {
             if (!slot)
                 slot = &f;
             continue;
         }
+        if(dns && f.remote.pcb)++dnsRunning;
         if (f.lan == lan && f.client == src && f.src == sport && f.target == dst && f.dst == dport) {
-            if (dns)
+            if (dns){
+                if(p->tot_len>=h+10 && f.id==((pbuf_get_at(p,h+8)<<8)|pbuf_get_at(p,h+9)))return 1;
                 continue;
+            }
             slot = &f;
             break;
         }
@@ -459,13 +497,14 @@ int proxy_input(netif *lan, pbuf *p) {
             for(int i=0;i<streamLimit;i++){
                 auto &old=flows[i];
                 if(!old.connected || old.failed || old.local.pending || old.remote.pending ||
-                   old.local.outstanding || old.remote.outstanding || uint32_t(sys_now()-old.last)<20000)continue;
+                   old.local.outstanding || old.remote.outstanding || uint32_t(sys_now()-old.last)<6000)continue;
                 if(!idle || uint32_t(sys_now()-old.last)>uint32_t(sys_now()-idle->last))idle=&old;
             }
             if(idle){reset(*idle);slot=idle;}
         }
         if(!slot){
-            ++busy;
+            if(dns)++dnsBusy;
+            else ++busy;
             if(!dns){
                 ip_addr_t local,remote;
                 ip_addr_set_ip4_u32(&local,dst);ip_addr_set_ip4_u32(&remote,src);
@@ -500,7 +539,7 @@ int proxy_input(netif *lan, pbuf *p) {
         f.last = sys_now();
         f.dns = dns;
         if (dns) {
-            dial(f);
+            if(dnsRunning<dnsLimit)dial(f);
             return 1;
         }
         f.key = nextKey++;

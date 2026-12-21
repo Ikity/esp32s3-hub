@@ -12,6 +12,7 @@ extern "C" {
 #endif
 extern struct netif *adapter_ap;
 extern int proxy_enabled;
+extern int proxy_direct_ping;
 int proxy_input(struct netif *input,struct pbuf *p);
 err_t proxy_output(struct netif *output,struct pbuf *p,const ip4_addr_t *dest);
 #ifdef __cplusplus

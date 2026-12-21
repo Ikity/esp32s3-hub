@@ -65,5 +65,9 @@ int main() {
     direct[2] = 3;
     assert(settings.append(direct,14,cmd) && cmd.route.gateway && cmd.route.fallback);
     direct[2] = 4;
+    assert(!settings.append(direct,14,cmd)); // manual address missing
+    direct[2] = 6;
+    assert(settings.append(direct,14,cmd) && cmd.route.directPing && cmd.route.gateway && !cmd.route.fallback);
+    direct[2] = 8;
     assert(!settings.append(direct,14,cmd));
 }

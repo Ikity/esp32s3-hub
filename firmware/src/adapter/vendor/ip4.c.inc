@@ -384,7 +384,13 @@ ip4_forward(struct pbuf *p, struct ip_hdr *iphdr, struct netif *inp)
 #if ESP_LWIP
 #if IP_NAPT
   /* If the output netif uses NAPT, we will not perform NAPT forwarding (because NAPT netif will not search the NAPT table on ip4_input) */
-  if (!adapter_inside || proxy_enabled || IS_LAN(inp)==IS_LAN(netif)) return;
+  if (!adapter_inside || IS_LAN(inp)==IS_LAN(netif)) return;
+  if (proxy_enabled) {
+    unsigned h = IPH_HL(iphdr)*4;
+    if (!proxy_direct_ping || IPH_PROTO(iphdr)!=IP_PROTO_ICMP ||
+        p->len<h+8 || (IPH_OFFSET(iphdr)&PP_HTONS(IP_MF|IP_OFFMASK)) ||
+        pbuf_get_at(p,h)!=(IS_LAN(inp)?8:0) || pbuf_get_at(p,h+1)!=0) return;
+  }
   if (!IS_LAN(netif)) {
     if (ip_napt_forward(p, iphdr, inp, netif) != ERR_OK) {
       adapter_forward_result(1,ERR_RTE);
@@ -610,7 +616,8 @@ ip4_input(struct pbuf *p, struct netif *inp)
       pbuf_free(p); return ERR_OK;
     }
     if (IS_LAN(inp) && (!translatable || (proxy_enabled && proxy_input(inp,p)))) { pbuf_free(p); return ERR_OK; }
-    if (!proxy_enabled && translatable && !IS_LAN(inp) && ip4_addr_cmp(&iphdr->dest,netif_ip4_addr(inp)))
+    if ((!proxy_enabled || (proxy_direct_ping && IPH_PROTO(iphdr)==IP_PROTO_ICMP)) &&
+        translatable && !IS_LAN(inp) && ip4_addr_cmp(&iphdr->dest,netif_ip4_addr(inp)))
       ip_napt_recv(p,iphdr);
   }
 #endif

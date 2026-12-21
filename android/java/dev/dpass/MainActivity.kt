@@ -439,6 +439,9 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             if(c.uuid==netConfig){
                 if(command=="NET:SCAN"){readNetworks(g,c,value);return}
                 val version=value?.firstOrNull()
+                if(routerData?.getOrNull(1)?.toInt()?.and(4)==4 && value?.getOrNull(2)!='I'.code.toByte()){
+                    finishTransfer("Для прямого ping обновите прошивку до 0.6.4 через OTA.",session);return
+                }
                 val autoGateway=routerData?.getOrNull(1)?.toInt()?.and(2)==2
                 if((version!=50.toByte() && version!=51.toByte()) || (autoGateway && version!=51.toByte())){
                     finishTransfer("Для этих настроек обновите прошивку USB Ethernet или DPass Wi-Fi до 0.6.2 через OTA.",session);return

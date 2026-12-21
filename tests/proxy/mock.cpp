@@ -46,6 +46,7 @@ int main(int argc, char **) {
         strcpy(r.pass, "pw");
     }
     r.fallback = argc > 2;
+    r.directPing = argc > 3;
     if (!proxyStart(r))
         return 1;
     char line[5000];
@@ -60,6 +61,11 @@ int main(int argc, char **) {
                 sscanf(line + 2 + i * 2, "%2hhx", (unsigned char *)p->payload + i);
             if (n == &lan && proxy_input(n, p))
                 pbuf_free(p);
+            else if(n==&lan && pbuf_get_at(p,9)==1 && pbuf_get_at(p,16)==8){
+                // Mock the handoff to external ICMP forwarding, not the WAN.
+                out(&wan,p,nullptr);
+                pbuf_free(p);
+            }
             else
                 ip4_input(p, n);
         }

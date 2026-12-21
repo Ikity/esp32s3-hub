@@ -8,7 +8,7 @@
 #include <esp_netif_net_stack.h>
 #include <lwip/tcpip.h>
 #if ARDUINO_USB_MODE
-#define NET_VERSION "0.6.3 Wi-Fi"
+#define NET_VERSION "0.6.4 Wi-Fi"
 void wifiTransferSetup();
 void wifiTransferTick(ApControl &);
 bool wifiTransferBusy();
@@ -35,7 +35,7 @@ bool startEthernet(IPAddress,IPAddress){return changeRoute(true);}
 void stopEthernet(){if(routeOK){changeRoute(false);routeOK=false;}}
 void serviceEthernet(){}
 #else
-#define NET_VERSION "0.6.3 DWC2"
+#define NET_VERSION "0.6.4 DWC2"
 static void networkChanged(bool){}
 static bool wifiTransferBusy(){return false;}
 #endif
@@ -135,8 +135,8 @@ static void refreshStatus(){
                 IPAddress proxy;
                 for(int i=0;i<4;i++)proxy[i]=saved.route.ip[i];
                 if(saved.route.gateway)proxy=WiFi.gatewayIP();
-                used+=snprintf(msg+used,sizeof(msg)-used,"Proxy %s:%u%s\n",proxy.toString().c_str(),
-                    unsigned(saved.route.port),saved.route.gateway?" (gateway)":"");
+                used+=snprintf(msg+used,sizeof(msg)-used,"Proxy %s:%u%s ICMP %s\n",proxy.toString().c_str(),
+                    unsigned(saved.route.port),saved.route.gateway?" (gateway)":"",saved.route.directPing?"DIRECT":"OFF");
             }
         }
         used+=snprintf(msg+used,sizeof(msg)-used,"%s",sharing?"AP DPass-Share • ":"");
@@ -159,8 +159,8 @@ static void report(const char *text){
 class Control:public NimBLECharacteristicCallbacks {
     void onRead(NimBLECharacteristic *c,NimBLEConnInfo &info) override {
         if(c!=state){
-            uint8_t result[sizeof(scanResult)]={'3','S'};
-            uint16_t size=2;
+            uint8_t result[sizeof(scanResult)]={'3','S','I'};
+            uint16_t size=3;
             portENTER_CRITICAL(&statusLock);
             if(info.isEncrypted() && info.getConnHandle()==scanOwner){
                 size=scanSize;
