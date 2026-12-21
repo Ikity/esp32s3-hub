@@ -8,7 +8,7 @@
 #include <esp_netif_net_stack.h>
 #include <lwip/tcpip.h>
 #if ARDUINO_USB_MODE
-#define NET_VERSION "0.6.0 Wi-Fi"
+#define NET_VERSION "0.6.2 Wi-Fi"
 void wifiTransferSetup();
 void wifiTransferTick(ApControl &);
 bool wifiTransferBusy();
@@ -35,7 +35,7 @@ bool startEthernet(IPAddress,IPAddress){return changeRoute(true);}
 void stopEthernet(){if(routeOK){changeRoute(false);routeOK=false;}}
 void serviceEthernet(){}
 #else
-#define NET_VERSION "0.6.0 DWC2"
+#define NET_VERSION "0.6.2 DWC2"
 static void networkChanged(bool){}
 static bool wifiTransferBusy(){return false;}
 #endif
@@ -68,6 +68,56 @@ static portMUX_TYPE statusLock=portMUX_INITIALIZER_UNLOCKED;
 static char snapshot[384];
 static uint32_t snapshotTime;
 
+// Reuse the encrypted configuration characteristic so bonded Android devices
+// don't need to invalidate their GATT service cache. Only the requester can
+// read the scan. [version, state, (SSID byte length, signed RSSI, SSID)...]
+static uint8_t scanResult[448]={'3','S'};
+static uint16_t scanSize=2,scanOwner=0xffff;
+static std::atomic<bool> scanRequested(false);
+static bool scanning;
+static wifi_mode_t priorMode;
+
+static void scanTick(){
+    if(!scanning && !scanRequested.exchange(false))return;
+    int count=WIFI_SCAN_FAILED;
+    if(!scanning){
+        if(!ota.busy() && !wifiTransferBusy() && !delayed && (!station || linked)){
+            radio.touch();
+            priorMode=WiFi.getMode();
+            scanning=true;
+            count=WiFi.scanNetworks(true,false,false,200);
+        }
+    }else count=WiFi.scanComplete();
+    if(count==WIFI_SCAN_RUNNING)return;
+    uint8_t result[sizeof(scanResult)]={'3',uint8_t(count<0?'E':'L')};
+    uint16_t used=2;
+    // ESP-IDF returns AP records in descending order of signal strength.
+    for(int i=0;i<count && i<256;++i){
+        String ssid=WiFi.SSID(i);
+        size_t n=ssid.length();
+        if(!n || n>32 || used+2+n>sizeof(result))continue;
+        bool duplicate=false;
+        for(unsigned j=2;j<used;j+=2+result[j]){
+            if(result[j]==n && !memcmp(result+j+2,ssid.c_str(),n)){duplicate=true;break;}
+        }
+        if(duplicate)continue;
+        result[used++]=n;
+        result[used++]=uint8_t(WiFi.RSSI(i));
+        memcpy(result+used,ssid.c_str(),n);used+=n;
+    }
+    if(scanning){
+        WiFi.scanDelete();
+        if(!station && WiFi.getMode()!=priorMode)WiFi.mode(priorMode);
+        scanning=false;
+    }
+    portENTER_CRITICAL(&statusLock);
+    if(!scanRequested.load()){
+        memcpy(scanResult,result,used);
+        scanSize=used;
+    }
+    portEXIT_CRITICAL(&statusLock);
+}
+
 static void refreshStatus(){
     static uint32_t updated;
     const char *usb=adapterUSBStatus();
@@ -79,6 +129,16 @@ static void refreshStatus(){
     if(station){
         used+=snprintf(msg+used,sizeof(msg)-used,"  RSSI %d dBm  Wi-Fi loss %lu\n",
             linked?int(WiFi.RSSI()):0,(unsigned long)linkLosses);
+        if(linked){
+            used+=snprintf(msg+used,sizeof(msg)-used,"Gateway %s\n",WiFi.gatewayIP().toString().c_str());
+            if(saved.route.port){
+                IPAddress proxy;
+                for(int i=0;i<4;i++)proxy[i]=saved.route.ip[i];
+                if(saved.route.gateway)proxy=WiFi.gatewayIP();
+                used+=snprintf(msg+used,sizeof(msg)-used,"Proxy %s:%u%s\n",proxy.toString().c_str(),
+                    unsigned(saved.route.port),saved.route.gateway?" (gateway)":"");
+            }
+        }
         used+=snprintf(msg+used,sizeof(msg)-used,"%s",sharing?"AP DPass-Share • ":"");
         if(saved.route.port)proxyStats(msg+used,sizeof(msg)-used);
         else snprintf(msg+used,sizeof(msg)-used,"DIRECT");
@@ -97,8 +157,19 @@ static void report(const char *text){
 }
 
 class Control:public NimBLECharacteristicCallbacks {
-    void onRead(NimBLECharacteristic *c,NimBLEConnInfo &) override {
-        if(c!=state)return;
+    void onRead(NimBLECharacteristic *c,NimBLEConnInfo &info) override {
+        if(c!=state){
+            uint8_t result[sizeof(scanResult)]={'3','S'};
+            uint16_t size=2;
+            portENTER_CRITICAL(&statusLock);
+            if(info.isEncrypted() && info.getConnHandle()==scanOwner){
+                size=scanSize;
+                memcpy(result,scanResult,size);
+            }
+            portEXIT_CRITICAL(&statusLock);
+            c->setValue(result,size);
+            return;
+        }
         // NimBLE runs independently of the Arduino loop. Even a blocked
         // loop must not present an old snapshot as a current reading.
         char msg[448];
@@ -116,8 +187,17 @@ class Control:public NimBLECharacteristicCallbacks {
         std::string v=c->getValue();
         AdapterCommand cmd={};
         if(c->getUUID()==NimBLEUUID(settings)){
-            c->setValue("2");
-            if(!info.isEncrypted() || !assembly.append((const uint8_t*)v.data(),v.size(),cmd))return;
+            c->setValue("3");
+            if(!info.isEncrypted())return;
+            if(v=="?"){
+                portENTER_CRITICAL(&statusLock);
+                scanOwner=info.getConnHandle();
+                scanSize=2;scanResult[1]='W';
+                scanRequested=true;
+                portEXIT_CRITICAL(&statusLock);
+                return;
+            }
+            if(!assembly.append((const uint8_t*)v.data(),v.size(),cmd))return;
         }else if(v=="SHOW")cmd.mode='V';
         else if(v=="ON")cmd.mode='H';
         else if(v=="OFF")cmd.mode='O';
@@ -128,7 +208,12 @@ class Control:public NimBLECharacteristicCallbacks {
     }
 };
 class Connections:public NimBLEServerCallbacks {
-    void onDisconnect(NimBLEServer*,NimBLEConnInfo&,int) override {assembly.clear();}
+    void onDisconnect(NimBLEServer*,NimBLEConnInfo &info,int) override {
+        assembly.clear();
+        portENTER_CRITICAL(&statusLock);
+        if(scanOwner==info.getConnHandle())scanOwner=0xffff;
+        portEXIT_CRITICAL(&statusLock);
+    }
 };
 static void bleStart(){
     NimBLEDevice::init("DP-NET");
@@ -146,9 +231,9 @@ static void bleStart(){
     static Control control;
     svc->createCharacteristic(AP_CONTROL,NIMBLE_PROPERTY::WRITE)->setCallbacks(&control);
     auto config=svc->createCharacteristic(settings,NIMBLE_PROPERTY::READ|NIMBLE_PROPERTY::READ_ENC|
-        NIMBLE_PROPERTY::WRITE|NIMBLE_PROPERTY::WRITE_ENC,20);
+        NIMBLE_PROPERTY::WRITE|NIMBLE_PROPERTY::WRITE_ENC,sizeof(scanResult));
     // A nonempty encrypted read completes pairing before any password bytes.
-    config->setValue("2");
+    config->setValue("3S");
     config->setCallbacks(&control);
     state=svc->createCharacteristic(stateId,NIMBLE_PROPERTY::READ,448);
     state->setCallbacks(&control);
@@ -255,12 +340,23 @@ static void maintain(){
     if(!uint32_t(dns))dns=WiFi.gatewayIP();
     if(saved.route.port)dns=IPAddress(1,1,1,1);
     IPAddress gateway=ip[0]==192?IPAddress(172,26,77,1):IPAddress(192,168,77,1);
+    auto route=saved.route;
+    if(route.port){
+        IPAddress server;
+        for(int i=0;i<4;i++)server[i]=route.ip[i];
+        if(route.gateway)server=WiFi.gatewayIP();
+        if(!uint32_t(server) || server==ip || server==gateway ||
+           (server[0]==gateway[0] && server[1]==gateway[1] && server[2]==78 && server[3]==1)){
+            stopStation();report("PROXY ADDRESS");return;
+        }
+        for(int i=0;i<4;i++)route.ip[i]=server[i];
+    }
     netif *ap=nullptr;
     if(saved.route.ap[0]){
         ap=startSharing(gateway,dns);
         if(!ap){stopStation();report("AP FAILED");return;}
     }
-    prepareRoute(saved.route,ap);
+    prepareRoute(route,ap);
     if(!startEthernet(gateway,dns)){
         stopStation();report("USB FAILED");return;
     }
@@ -339,8 +435,9 @@ void loop(){
     if(radio.enabled())web.handleClient();
     refreshStatus();
     if(ota.busy())delayed=false;
+    scanTick();
     AdapterCommand cmd;
-    if(xQueueReceive(commands,&cmd,0)==pdTRUE && !ota.busy() && !wifiTransferBusy())apply(cmd);
+    if(!scanning && xQueueReceive(commands,&cmd,0)==pdTRUE && !ota.busy() && !wifiTransferBusy())apply(cmd);
     if(delayed && uint32_t(millis()-webStart)>=20000){
         cmd={};cmd.mode='R';apply(cmd);
     }

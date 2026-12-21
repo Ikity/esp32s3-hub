@@ -7,6 +7,7 @@ struct RouteSettings {
     uint16_t port;
     bool fallback;
     char user[33],pass[33],ap[33];
+    bool gateway;
 };
 struct AdapterCommand {
     char mode;
@@ -37,17 +38,17 @@ public:
             auto n=bytes+8;
             size_t total=13+n[0]+n[1]+n[2]+n[3]+n[4];
             uint16_t port=(bytes[6]<<8)|bytes[7];
-            if(bytes[1]>1 || n[0]>32 || n[1]>63 || (n[0]?n[1]<8:n[1]!=0) ||
+            if(bytes[1]>3 || n[0]>32 || n[1]>63 || (n[0]?n[1]<8:n[1]!=0) ||
                n[2]>32 || n[3]>32 || (!n[2]!=!n[3]) ||
                n[4]>32 || (n[4] && n[4]<8) || size>total ||
-               (port?(!bytes[2] || bytes[2]>=224 || bytes[2]==127):(bytes[1] || n[2]))){
+               (port?(!(bytes[1]&2) && (!bytes[2] || bytes[2]>=224 || bytes[2]==127)):(bytes[1] || n[2]))){
                 clear();return false;
             }
             if(size<total)return false;
             if(memchr(bytes+13,0,total-13)){clear();return false;}
             out={};out.mode=n[0]?'S':'P';
             auto &r=out.route;
-            r.port=port;r.fallback=bytes[1];
+            r.port=port;r.fallback=bytes[1]&1;r.gateway=bytes[1]&2;
             memcpy(r.ip,bytes+2,4);
             char *fields[]={out.ssid,out.password,r.user,r.pass,r.ap};
             size_t pos=13;

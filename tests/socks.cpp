@@ -60,4 +60,10 @@ int main() {
     assert(settings.append(direct, 14, cmd) && cmd.mode == 'P' && !cmd.route.port);
     direct[2] = 1;
     assert(!settings.append(direct, 14, cmd));
+    direct[2] = 2; direct[7] = 4; direct[8] = 56;
+    assert(settings.append(direct,14,cmd) && cmd.route.gateway && !cmd.route.fallback && cmd.route.port==1080);
+    direct[2] = 3;
+    assert(settings.append(direct,14,cmd) && cmd.route.gateway && cmd.route.fallback);
+    direct[2] = 4;
+    assert(!settings.append(direct,14,cmd));
 }

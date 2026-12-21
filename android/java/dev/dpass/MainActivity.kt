@@ -330,7 +330,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             if(connection===session && !session.workerStarted)
                 finishTransfer("Тайм-аут BLE: ${session.stage}. Повторите подключение.",session)
         },if(net)120000L else 20000L)
-        if(command!="NET:CONFIG" || session.statusOnly || device.bondState==BluetoothDevice.BOND_BONDED){
+        if((command!="NET:CONFIG" && command!="NET:SCAN") || session.statusOnly || device.bondState==BluetoothDevice.BOND_BONDED){
             open();return
         }
         // Android can report 133 if ATT reads overlap the initial pairing.
@@ -374,6 +374,38 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
 
     @Suppress("MissingPermission","DEPRECATION")
     private fun callbacks(session: Connection) = object : BluetoothGattCallback() {
+        private var scanSent=false
+        private var scanPolls=0
+        private fun pollNetworks(g:BluetoothGatt,c:BluetoothGattCharacteristic){
+            if(++scanPolls>24)return finishTransfer("Плата не завершила поиск сетей. Повторите.",session)
+            main.postDelayed({
+                if(connection===session && !g.readCharacteristic(c))
+                    finishTransfer("Не удалось получить список сетей",session)
+            },500)
+        }
+        private fun readNetworks(g:BluetoothGatt,c:BluetoothGattCharacteristic,value:ByteArray?){
+            if(value==null || value.size<2 || value[0] !in byteArrayOf(50,51))
+                return finishTransfer("Для выбора SSID обновите прошивку USB Ethernet или DPass Wi-Fi до 0.6.1.",session)
+            if(!scanSent){
+                scanSent=true
+                session.stage="поиск сетей 2,4 ГГц"
+                show("ESP32 ищет сети 2,4 ГГц…",session)
+                c.value=byteArrayOf('?'.code.toByte())
+                if(!g.writeCharacteristic(c))finishTransfer("Не удалось начать поиск сетей",session)
+                return
+            }
+            when(value[1].toInt().toChar()){
+                'W'->pollNetworks(g,c)
+                'L'->{
+                    val results=runCatching{decodeNetworks(value)}.getOrNull()
+                        ?:return finishTransfer("Неполный список сетей. Повторите поиск.",session)
+                    val text=if(results.isEmpty())"Сети 2,4 ГГц не найдены. Можно ввести SSID вручную." else "Найдено сетей: ${results.size}"
+                    finishTransfer(text,session,networks=results)
+                }
+                'E'->finishTransfer("Плата занята или поиск не удался. Повторите после подключения.",session)
+                else->finishTransfer("Для выбора SSID обновите прошивку до 0.6.1.",session)
+            }
+        }
         private fun readStatus(g:BluetoothGatt,delay:Long=0){
             main.postDelayed({
                 if(connection===session){
@@ -405,8 +437,11 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             if(connection!==session)return
             if(code!=0){adapterError(session,g,code);return}
             if(c.uuid==netConfig){
-                if(value?.firstOrNull()!=50.toByte()){
-                    finishTransfer("Обновите прошивку USB Ethernet или DPass Wi-Fi до 0.6.0 через OTA.",session);return
+                if(command=="NET:SCAN"){readNetworks(g,c,value);return}
+                val version=value?.firstOrNull()
+                val autoGateway=routerData?.getOrNull(1)?.toInt()?.and(2)==2
+                if((version!=50.toByte() && version!=51.toByte()) || (autoGateway && version!=51.toByte())){
+                    finishTransfer("Для этих настроек обновите прошивку USB Ethernet или DPass Wi-Fi до 0.6.2 через OTA.",session);return
                 }
                 writeSettings(g,c);return
             }
@@ -434,7 +469,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                 "NO CONFIG"->"После RESET передайте настройки роутера"
                 "NEED AP"->"Для DPass Wi-Fi включите раздачу DPass-Share и задайте пароль."
                 "AP FAILED"->"Не удалось запустить точку доступа."
-                else->if(s.startsWith("IP "))"Роутер: ${s.drop(3)}" else "DP-NET: $s"
+                "PROXY ADDRESS"->"Адрес SOCKS5 указывает на саму плату или недоступен. Выберите шлюз / телефон либо адрес другого сервера."
+                else->if(s.startsWith("IP "))"Адрес платы: ${s.drop(3)}" else "DP-NET: $s"
             }
             val diagnostics=raw.substringAfter('|',"").substringAfter('|',"")
             finishTransfer(msg+usb,session,diagnostics)
@@ -475,7 +511,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             command?.let { cmd ->
                 val net=g.getService(netService)
                 if(cmd=="NET:STATUS" || session.statusOnly){readStatus(g);return}
-                if(cmd=="NET:CONFIG"){
+                if(cmd=="NET:CONFIG" || cmd=="NET:SCAN"){
                     val config=net?.getCharacteristic(netConfig)
                     session.stage="проверка шифрования"
                     show("Проверяю защищённое соединение…",session)
@@ -529,6 +565,10 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
 
         override fun onCharacteristicWrite(g: BluetoothGatt, characteristic: BluetoothGattCharacteristic, status: Int) {
             if(connection===session && characteristic.uuid==netConfig){
+                if(command=="NET:SCAN"){
+                    if(status==0)pollNetworks(g,characteristic) else adapterError(session,g,status)
+                    return
+                }
                 if(status==0)writeSettings(g,characteristic) else {
                     if(status==5 || status==15)session.statusOnly=false
                     adapterError(session,g,status)
@@ -693,7 +733,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
     }
 
     @Suppress("MissingPermission")
-    private fun finishTransfer(message: String, session: Connection? = connection,diagnostics:String=""): Unit = runOnUiThread {
+    private fun finishTransfer(message: String, session: Connection? = connection,diagnostics:String="",
+                               networks:List<Pair<String,Int>> = emptyList()): Unit = runOnUiThread {
         if (stopped || connection !== session) return@runOnUiThread
         stopped = true; busy = false
         routerData?.fill(0);routerData=null
@@ -717,6 +758,12 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         firmwareButton.isEnabled = true
         status.text = message
         session?.gatt?.disconnect(); session?.gatt?.close(); session?.gatt = null
+        if(networks.isNotEmpty())ethernet.chooseNetwork(networks)
+    }
+
+    override fun onStop(){
+        super.onStop()
+        ethernet.save()
     }
 
     @Suppress("MissingPermission")
