@@ -6,7 +6,9 @@ struct Socks {
     enum Stage : uint8_t { Hello, Auth, Connect, Ready, Rejected };
     Stage stage = Hello;
     uint16_t used = 0, need = 2;
-    uint8_t reply[262] = {};
+    // CONNECT replies may carry a 255-byte address. Only the header is
+    // inspected; count the remaining bytes instead of storing them per flow.
+    uint8_t reply[4] = {};
     uint8_t request(uint8_t *b, const RouteSettings &r, const uint8_t *ip, uint16_t port) {
         if (stage == Hello) {
             b[0] = 5;
@@ -35,7 +37,9 @@ struct Socks {
     bool feed(uint8_t v, bool auth) {
         if (stage >= Ready)
             return false;
-        reply[used++] = v;
+        if (used < sizeof(reply))
+            reply[used] = v;
+        ++used;
         if (used < need)
             return false;
         if (stage == Hello) {

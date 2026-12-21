@@ -70,4 +70,12 @@ int main() {
     assert(settings.append(direct,14,cmd) && cmd.route.directPing && cmd.route.gateway && !cmd.route.fallback);
     direct[2] = 8;
     assert(!settings.append(direct,14,cmd));
+    uint8_t dns[22]={0,254,10,0,0,0,0,4,56,0,0,0,0,0,8,8,8,8,9,9,9,9};
+    assert(!settings.append(dns,20,cmd));
+    uint8_t tail[]={19,9,9};
+    assert(settings.append(tail,3,cmd) && !cmd.route.routerDns && cmd.route.dns[1][3]==9);
+    dns[2]=18;
+    assert(settings.append(dns,14,cmd) && cmd.route.routerDns && !cmd.route.fallback);
+    dns[2]=26;
+    assert(!settings.append(dns,14,cmd));
 }

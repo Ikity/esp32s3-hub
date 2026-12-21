@@ -3,6 +3,7 @@
 #include <lwip/ip4.h>
 #include <lwip/timeouts.h>
 #include <cstdio>
+#include <cstdlib>
 static uint32_t now;
 extern "C" uint32_t sys_now() {
     return now;
@@ -47,6 +48,11 @@ int main(int argc, char **) {
     }
     r.fallback = argc > 2;
     r.directPing = argc > 3;
+    if(getenv("DNS_TEST")){
+        memset(r.dns[0],8,4);
+        memset(r.dns[1],9,4);
+        r.routerDns=getenv("DNS_LAN")!=nullptr;
+    }
     if (!proxyStart(r))
         return 1;
     char line[5000];

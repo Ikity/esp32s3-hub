@@ -5,6 +5,8 @@
 #include <cstdlib>
 #include <initializer_list>
 #include <lwip/tcp.h>
+#include <lwip/udp.h>
+#include <lwip/icmp.h>
 #include <lwip/timeouts.h>
 #include <lwip/ip4.h>
 #include <lwip/sys.h>
@@ -67,6 +69,11 @@ struct Flow {
     bool dns, direct, failed, connected;
     uint8_t *message;
     uint16_t size, received, id;
+    udp_pcb *udp;
+    uint8_t resolver;
+    bool retried;
+    bool connectingTarget;
+    uint8_t dnsPrefix[6];
 };
 Flow flows[streamLimit + dnsLimit + dnsBacklog];
 RouteSettings config;
@@ -75,6 +82,10 @@ uint16_t nextKey = 1024;
 std::atomic<unsigned> success, errors, bypass, answers, busy;
 std::atomic<unsigned> active, negotiating, waitingBytes;
 std::atomic<unsigned> dnsBusy, dnsQueued;
+std::atomic<unsigned> dnsRetries, dnsFailed, selected;
+std::atomic<uint32_t> dnsAddresses[2];
+std::atomic<bool> viaRouter;
+static uint32_t retryPrimaryAt;
 std::atomic<uint32_t> bytesUp,bytesDown;
 std::atomic<const char *> status("idle");
 
@@ -91,6 +102,7 @@ void release(End &e) {
     e = {};
 }
 void reset(Flow &f) {
+    if(f.udp)udp_remove(f.udp);
     release(f.local);
     release(f.remote);
     free(f.message);
@@ -128,8 +140,8 @@ err_t acknowledged(void *arg,tcp_pcb *,u16_t len){
 }
 void request(Flow &f) {
     uint8_t b[70];
-    const uint8_t resolver[] = {1, 1, 1, 1};
-    auto n = f.socks.request(b, config, f.dns ? resolver : (uint8_t *)&f.target, f.dst);
+    f.connectingTarget=f.socks.stage==Socks::Connect;
+    auto n = f.socks.request(b, config, f.dns ? config.dns[f.resolver] : (uint8_t *)&f.target, f.dst);
     if (!sendBytes(f.remote, b, n))
         fail(f, "handshake buffer");
     memset(b, 0, sizeof(b));
@@ -146,7 +158,6 @@ void ready(Flow &f) {
     if (f.dns) {
         if (!sendBytes(f.remote, f.message, f.size))
             fail(f, "DNS buffer");
-        f.size = 0;
     }
 }
 err_t connected(void *arg, tcp_pcb *, err_t err) {
@@ -161,6 +172,10 @@ err_t connected(void *arg, tcp_pcb *, err_t err) {
     return ERR_OK;
 }
 void dnsReply(Flow &f) {
+    if(f.retried && !f.direct){
+        selected=f.resolver;
+        retryPrimaryAt=sys_now()+60000;
+    }
     auto p = pbuf_alloc(PBUF_IP, 8 + f.size, PBUF_RAM);
     if (!p) {
         fail(f, "DNS memory");
@@ -175,6 +190,32 @@ void dnsReply(Flow &f) {
     ip4_addr_t from = {f.target}, to = {f.client};
     if (ip4_output_if(p, &from, &to, 64, 0, 17, f.lan) == ERR_OK)
         ++answers;
+    pbuf_free(p);
+}
+// A connected UDP PCB limits replies to the DHCP-supplied resolver. This
+// exception never enables general UDP forwarding or TCP fallback.
+void routerReply(void *arg,udp_pcb *,pbuf *p,const ip_addr_t *,u16_t){
+    auto &f=*(Flow*)arg;
+    if(!f.remote.fin && p->tot_len>=12 && p->tot_len<=1472 &&
+       ((pbuf_get_at(p,0)<<8)|pbuf_get_at(p,1))==f.id && (pbuf_get_at(p,2)&128)){
+        f.size=p->tot_len;
+        pbuf_copy_partial(p,f.message+2,f.size,0);
+        dnsReply(f);
+        f.remote.fin=true;
+    }
+    pbuf_free(p);
+}
+void queryRouter(Flow &f){
+    f.last=sys_now();
+    f.udp=udp_new_ip_type(IPADDR_TYPE_V4);
+    ip_addr_t resolver;
+    ip_addr_set_ip4_u32(&resolver,dnsAddresses[0].load());
+    if(!f.udp || udp_connect(f.udp,&resolver,53)!=ERR_OK){fail(f,"DNS route");return;}
+    udp_recv(f.udp,routerReply,&f);
+    auto p=pbuf_alloc(PBUF_TRANSPORT,f.size-2,PBUF_RAM);
+    if(!p){fail(f,"DNS memory");return;}
+    pbuf_take(p,f.message+2,f.size-2);
+    if(udp_send(f.udp,p)!=ERR_OK)fail(f,"DNS send");
     pbuf_free(p);
 }
 void pump(End &from, End &to) {
@@ -259,15 +300,31 @@ err_t received(void *arg, tcp_pcb *pcb, pbuf *p, err_t err) {
         }
         if (f.dns && f.connected && !f.failed) {
             while (pos < p->tot_len && !f.remote.fin) {
-                f.message[f.received++] = pbuf_get_at(p, pos++);
+                // Preserve the request until the response length, transaction
+                // ID and DNS flags have been checked, so SERVFAIL can retry.
+                uint8_t value=pbuf_get_at(p,pos++);
+                if(f.received<sizeof(f.dnsPrefix))f.dnsPrefix[f.received]=value;
+                else f.message[f.received]=value;
+                ++f.received;
                 if (f.received == 2) {
-                    f.size = read16(f.message);
+                    f.size = read16(f.dnsPrefix);
                     if (f.size < 12 || f.size > 1472) {
                         fail(f, "DNS length");
                         break;
                     }
                 }
-                if (f.size && f.received == f.size + 2) {
+                if(f.received==sizeof(f.dnsPrefix)){
+                    if(read16(f.dnsPrefix+2)!=f.id || !(f.dnsPrefix[4]&128)){
+                        fail(f,"DNS reply");break;
+                    }
+                    unsigned rcode=f.dnsPrefix[5]&15;
+                    if((rcode==2 || rcode==5) && !f.retried && !f.direct && config.dns[1][0]){
+                        fail(f,"DNS refused");break;
+                    }
+                    f.connectingTarget=false; // the original query is now overwritten
+                    memcpy(f.message,f.dnsPrefix,sizeof(f.dnsPrefix));
+                }
+                if (f.received>=2 && f.received == f.size + 2) {
                     if (read16(f.message + 2) == f.id && (f.message[4] & 128))
                         dnsReply(f);
                     f.remote.fin = true;
@@ -297,6 +354,7 @@ void attach(Flow &f, End &e, tcp_pcb *pcb) {
     tcp_nagle_disable(pcb);
 }
 void dial(Flow &f) {
+    if(f.dns && config.routerDns){queryRouter(f);return;}
     auto pcb = tcp_new_ip_type(IPADDR_TYPE_V4);
     if (!pcb) {
         fail(f, "no PCB");
@@ -307,7 +365,7 @@ void dial(Flow &f) {
     uint32_t ip;
     memcpy(&ip, config.ip, 4);
     if (f.direct)
-        ip = f.dns ? PP_HTONL(0x01010101) : f.target;
+        ip = f.dns ? dnsAddresses[f.resolver].load() : f.target;
     ip_addr_set_ip4_u32(&address, ip);
     f.last = sys_now();
     if (tcp_connect(pcb, &address, f.direct ? f.dst : config.port, connected) != ERR_OK)
@@ -329,6 +387,7 @@ err_t acceptClient(void *, tcp_pcb *pcb, err_t err) {
     return ERR_ABRT;
 }
 void tick(void *) {
+    if(selected.load() && int32_t(sys_now()-retryPrimaryAt)>=0)selected=0;
     unsigned count=0,handshakes=0,buffered=0;
     for (auto &f : flows) {
         if (!f.lan)
@@ -341,16 +400,32 @@ void tick(void *) {
             reset(f);
             continue;
         }
-        if (uint32_t(sys_now() - f.last) > (f.connected && !f.dns ? 120000u : 10000u))
+        if (uint32_t(sys_now() - f.last) > (f.dns ? 2500u : f.connected ? 120000u : 10000u))
             fail(f, "timeout");
         if (f.failed) {
-            if (config.fallback && !f.connected && !f.direct && (f.dns || f.local.pcb)) {
+            // Until a valid response header arrives the query is still intact.
+            // Retry once through the same proxy, and cool down a failed resolver.
+            if(f.dns && f.received<=sizeof(f.dnsPrefix) && !f.retried && !f.direct && !config.routerDns &&
+               config.dns[1][0] && f.connectingTarget && read16(f.message)<=1472){
+                release(f.remote);
+                f.resolver^=1;
+                f.retried=true;
+                ++dnsRetries;
+                f.connected=f.failed=false;
+                f.received=0;
+                f.socks={};
+                f.size=read16(f.message)+2;
+                dial(f);
+            }else if (config.fallback && !f.connected && !f.direct &&
+                      (f.dns ? !config.routerDns : f.local.pcb!=nullptr)) {
                 release(f.remote);
                 f.direct = true;
                 f.failed = false;
                 dial(f);
-            } else
+            } else {
+                if(f.dns)++dnsFailed;
                 reset(f);
+            }
             continue;
         }
         if (f.dns || !f.connected)
@@ -377,7 +452,7 @@ void tick(void *) {
     unsigned running=0,waiting=0;
     for(auto &f:flows){
         if(!f.lan || !f.dns)continue;
-        if(f.remote.pcb)++running;
+        if(f.remote.pcb || f.udp)++running;
         else ++waiting;
     }
     // The SDK limits active TCP PCBs. Queue short DNS bursts rather than
@@ -386,12 +461,13 @@ void tick(void *) {
         Flow *oldest=nullptr;
         const uint32_t now=sys_now();
         for(auto &f:flows){
-            if(!f.lan || !f.dns || f.remote.pcb || f.failed)continue;
+            if(!f.lan || !f.dns || f.remote.pcb || f.udp || f.failed)continue;
             if(!oldest || now-f.last>now-oldest->last)oldest=&f;
         }
         if(!oldest)break;
         --waiting;
         if(now-oldest->last>3000){++dnsBusy;reset(*oldest);continue;}
+        oldest->resolver=selected.load();
         dial(*oldest);
         ++running;
     }
@@ -415,6 +491,15 @@ bool proxyStart(const RouteSettings &settings) {
     }
     tcp_accept(listener, acceptClient);
     config = settings;
+    if(!config.dns[0][0])memset(config.dns[0],1,4); // legacy BLE format
+    if(!memcmp(config.dns[0],config.dns[1],4))memset(config.dns[1],0,4);
+    for(unsigned i=0;i<2;++i){
+        uint32_t ip;
+        memcpy(&ip,config.dns[i],4);
+        dnsAddresses[i]=ip;
+    }
+    viaRouter=config.routerDns;
+    dnsRetries=dnsFailed=selected=0;
     proxy_direct_ping=settings.directPing;
     active=negotiating=waitingBytes=0;
     dnsBusy=dnsQueued=0;
@@ -438,8 +523,11 @@ void proxyStop() {
     proxy_enabled = 0;
 }
 void proxyStats(char *text, size_t size) {
-    snprintf(text, size, "SOCKS5 %s OK %u DNS %u Err %u Direct %u\nFull TCP/DNS %u/%u Wait %u\nFlows %u HS %u Buf %u\nTCP up/down %lu/%lu",
+    uint32_t ip=dnsAddresses[selected.load()].load();
+    auto d=(const uint8_t*)&ip;
+    snprintf(text, size, "SOCKS5 %s OK %u DNS %u Err %u Direct %u\nDNS %s %u.%u.%u.%u Retry %u Fail %u\nFull TCP/DNS %u/%u Wait %u\nFlows %u HS %u Buf %u\nTCP up/down %lu/%lu",
              status.load(), success.load(), answers.load(), errors.load(), bypass.load(),
+             viaRouter.load()?"LAN":"S5",d[0],d[1],d[2],d[3],dnsRetries.load(),dnsFailed.load(),
              busy.load(),dnsBusy.load(),dnsQueued.load(),
              active.load(),negotiating.load(),waitingBytes.load(),
              (unsigned long)bytesUp.load(),(unsigned long)bytesDown.load());
@@ -467,8 +555,16 @@ int proxy_input(netif *lan, pbuf *p) {
     }
     if (ip[16] >= 224 || ip[16] == 127 || !ip[16])
         return 0; // local multicast; forwarding disabled
-    if (!dns && ip[9] != 6)
+    if (!dns && ip[9] != 6) {
+        // QUIC cannot cross CONNECT. Tell the client promptly so it can
+        // select HTTPS/TCP; bound the ICMP work and never forward the UDP.
+        static uint32_t lastReject;
+        if(ip[9]==17 && h==20 && read16(tcp+2)==443 && uint32_t(sys_now()-lastReject)>=250){
+            lastReject=sys_now();
+            icmp_dest_unreach(p,ICMP_DUR_PORT);
+        }
         return 1;
+    }
     auto sport = read16(tcp), dport = read16(tcp + 2);
     Flow *slot = nullptr;
     unsigned dnsRunning=0;
@@ -479,7 +575,7 @@ int proxy_input(netif *lan, pbuf *p) {
                 slot = &f;
             continue;
         }
-        if(dns && f.remote.pcb)++dnsRunning;
+        if(dns && (f.remote.pcb || f.udp))++dnsRunning;
         if (f.lan == lan && f.client == src && f.src == sport && f.target == dst && f.dst == dport) {
             if (dns){
                 if(p->tot_len>=h+10 && f.id==((pbuf_get_at(p,h+8)<<8)|pbuf_get_at(p,h+9)))return 1;
@@ -539,6 +635,7 @@ int proxy_input(netif *lan, pbuf *p) {
         f.last = sys_now();
         f.dns = dns;
         if (dns) {
+            f.resolver=selected.load();
             if(dnsRunning<dnsLimit)dial(f);
             return 1;
         }

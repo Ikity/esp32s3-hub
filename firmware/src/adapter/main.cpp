@@ -8,7 +8,7 @@
 #include <esp_netif_net_stack.h>
 #include <lwip/tcpip.h>
 #if ARDUINO_USB_MODE
-#define NET_VERSION "0.6.4 Wi-Fi"
+#define NET_VERSION "0.6.5 Wi-Fi"
 void wifiTransferSetup();
 void wifiTransferTick(ApControl &);
 bool wifiTransferBusy();
@@ -35,7 +35,7 @@ bool startEthernet(IPAddress,IPAddress){return changeRoute(true);}
 void stopEthernet(){if(routeOK){changeRoute(false);routeOK=false;}}
 void serviceEthernet(){}
 #else
-#define NET_VERSION "0.6.4 DWC2"
+#define NET_VERSION "0.6.5 DWC2"
 static void networkChanged(bool){}
 static bool wifiTransferBusy(){return false;}
 #endif
@@ -159,8 +159,8 @@ static void report(const char *text){
 class Control:public NimBLECharacteristicCallbacks {
     void onRead(NimBLECharacteristic *c,NimBLEConnInfo &info) override {
         if(c!=state){
-            uint8_t result[sizeof(scanResult)]={'3','S','I'};
-            uint16_t size=3;
+            uint8_t result[sizeof(scanResult)]={'3','S','I','D'};
+            uint16_t size=4;
             portENTER_CRITICAL(&statusLock);
             if(info.isEncrypted() && info.getConnHandle()==scanOwner){
                 size=scanSize;
@@ -338,10 +338,14 @@ static void maintain(){
     }
     IPAddress dns=WiFi.dnsIP(0);
     if(!uint32_t(dns))dns=WiFi.gatewayIP();
-    if(saved.route.port)dns=IPAddress(1,1,1,1);
     IPAddress gateway=ip[0]==192?IPAddress(172,26,77,1):IPAddress(192,168,77,1);
     auto route=saved.route;
     if(route.port){
+        if(route.routerDns){
+            for(int i=0;i<4;i++)route.dns[0][i]=dns[i];
+        }else{
+            dns=route.dns[0][0]?IPAddress(route.dns[0]):IPAddress(1,1,1,1);
+        }
         IPAddress server;
         for(int i=0;i<4;i++)server[i]=route.ip[i];
         if(route.gateway)server=WiFi.gatewayIP();

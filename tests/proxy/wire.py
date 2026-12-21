@@ -1,4 +1,4 @@
-import struct as s,subprocess as sp,socket
+import struct as s,subprocess as sp,socket,os
 client,target,wan,server=map(socket.inet_aton,['192.168.77.2','203.0.113.8','10.0.0.2','10.0.0.5'])
 def checksum(b):
  b+=b'\0'*(len(b)%2)
@@ -120,8 +120,8 @@ def ping(dst,kind=8):
 for direct in [False,True]:
  m=sp.Popen(['./mock','auth','fallback']+['icmp']*direct,text=True,stdin=sp.PIPE,stdout=sp.PIPE)
  for addr in [socket.inet_aton('192.168.77.1'),wan]:
-  answer,=io('l '+ping(addr).hex())
-  assert answer[20]==0 and answer[12:20]==addr+client
+  echo,=io('l '+ping(addr).hex())
+  assert echo[20]==0 and echo[12:20]==addr+client
  ext=socket.inet_aton('8.8.8.8')
  assert bool(io('l '+ping(ext).hex()))==direct
  assert not io('l '+ping(ext,3).hex())
@@ -139,3 +139,42 @@ res=io('t30')
 assert any(x[16:20]==server and x[33]==2 for x in res)
 m.stdin.close();assert m.wait()==0
 print('DNS burst queue OK')
+for cause in ['denied','timeout','servfail']:
+ m=sp.Popen(['./mock'],text=True,stdin=sp.PIPE,stdout=sp.PIPE,env=dict(os.environ,DNS_TEST='1'))
+ w,=inp('l',client,target,40000,53,0,0,0,query,True)
+ for resolver in [8,9]:
+  wp,port,ws=s.unpack('!HHI',w[20:28])
+  assert w[16:20]==server and port==1080
+  seq=5555;wa=ws+1
+  assert reply(b'',18)[0]==b'\5\1\0'
+  assert reply(b'\5\0')[0]==b'\5\1\0\1'+bytes([resolver])*4+b'\0\65'
+  if resolver==8:
+   if cause in ['timeout','servfail']:
+    assert reply(b'\5\0\0\1'+b'\0'*6)[0]==b'\0\14'+query
+    if cause=='timeout':packets=io('t2600')
+    else:packets=inp('w',server,wan,1080,wp,seq,wa,24,b'\0\14\x12\x34\x81\x82'+b'\0'*8)+io('t30')
+   else:
+    packets=inp('w',server,wan,1080,wp,seq,wa,24,b'\5\5\0\1'+b'\0'*6)+io('t30')
+   assert all(x[16:20]==server for x in packets)
+   w=next(x for x in packets if x[33]==2)
+  else:
+   assert reply(b'\5\0\0\1'+b'\0'*6)[0]==b'\0\14'+query
+   _,res=reply(b'\0\14'+answer)
+   assert any(x[28:]==answer for x in res)
+ m.stdin.close();assert m.wait()==0
+ print('SOCKS5 DNS failover',cause,'OK')
+m=sp.Popen(['./mock'],text=True,stdin=sp.PIPE,stdout=sp.PIPE,env=dict(os.environ,DNS_TEST='1',DNS_LAN='1'))
+w,=inp('l',client,target,40000,53,0,0,0,query,True)
+assert w[9]==17 and w[16:20]==bytes([8])*4 and w[28:]==query
+port=s.unpack('!H',w[20:22])[0]
+res=inp('w',bytes([8])*4,wan,53,port,0,0,0,answer,True)
+assert any(x[12:20]==target+client and x[28:]==answer for x in res)
+io('t500')
+reject,=inp('l',client,target,40000,443,0,0,0,query,True)
+assert reject[9]==1 and reject[16:20]==client and reject[20:22]==bytes([3,3])
+syn,=inp('l',client,target,40001,443,200,0,2)
+la=s.unpack('!I',syn[24:28])[0]+1
+w,=inp('l',client,target,40001,443,201,la,16)
+assert w[16:20]==server and w[22:24]==s.pack('!H',1080)
+m.stdin.close();assert m.wait()==0
+print('LAN DNS with strict TCP and QUIC rejection OK')

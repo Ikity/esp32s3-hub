@@ -8,6 +8,8 @@ struct RouteSettings {
     bool fallback;
     char user[33],pass[33],ap[33];
     bool gateway, directPing;
+    bool routerDns;
+    uint8_t dns[2][4];
 };
 struct AdapterCommand {
     char mode;
@@ -20,7 +22,7 @@ struct AdapterCommand {
 // Prefix: byte offset; reassembled payload: SSID length, password length,
 // SSID, password. Publish only a complete, contiguous request.
 class SettingsBuffer {
-    uint8_t bytes[204]={};
+    uint8_t bytes[212]={};
     size_t size=0;
 public:
     void clear(){memset(bytes,0,sizeof(bytes));size=0;}
@@ -36,20 +38,31 @@ public:
         if(bytes[0]==0xfe){
             if(size<13)return false;
             auto n=bytes+8;
-            size_t total=13+n[0]+n[1]+n[2]+n[3]+n[4];
+            size_t fieldsEnd=13+n[0]+n[1]+n[2]+n[3]+n[4];
+            bool custom=bytes[1]&8,router=bytes[1]&16;
+            size_t total=fieldsEnd+(custom?8:0);
             uint16_t port=(bytes[6]<<8)|bytes[7];
-            if(bytes[1]>7 || n[0]>32 || n[1]>63 || (n[0]?n[1]<8:n[1]!=0) ||
+            if(bytes[1]>31 || (custom && router) || n[0]>32 || n[1]>63 || (n[0]?n[1]<8:n[1]!=0) ||
                n[2]>32 || n[3]>32 || (!n[2]!=!n[3]) ||
                n[4]>32 || (n[4] && n[4]<8) || size>total ||
                (port?(!(bytes[1]&2) && (!bytes[2] || bytes[2]>=224 || bytes[2]==127)):(bytes[1] || n[2]))){
                 clear();return false;
             }
             if(size<total)return false;
-            if(memchr(bytes+13,0,total-13)){clear();return false;}
+            if(memchr(bytes+13,0,fieldsEnd-13)){clear();return false;}
+            if(custom){
+                for(int i=0;i<2;++i){
+                    const auto ip=bytes+fieldsEnd+4*i;
+                    if(i && !memcmp(ip,"\0\0\0\0",4))continue;
+                    if(!ip[0] || ip[0]>=224 || ip[0]==127){clear();return false;}
+                }
+            }
             out={};out.mode=n[0]?'S':'P';
             auto &r=out.route;
             r.port=port;r.fallback=bytes[1]&1;r.gateway=bytes[1]&2;
             r.directPing=bytes[1]&4;
+            r.routerDns=router;
+            if(custom)memcpy(r.dns,bytes+fieldsEnd,8);
             memcpy(r.ip,bytes+2,4);
             char *fields[]={out.ssid,out.password,r.user,r.pass,r.ap};
             size_t pos=13;
