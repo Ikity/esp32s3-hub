@@ -4,6 +4,7 @@
 #include "../browser_ota.h"
 #include "ethernet.h"
 #include "settings.h"
+#define NET_VERSION "0.5.5"
 
 static const char *service="9ad17663-0a6e-3ba6-8e46-b0897e153860";
 static const char *settings="9ad17663-0a6e-3ba6-8e46-b0897e153861";
@@ -24,21 +25,27 @@ static const char *lastUsb=nullptr;
 static char lastMessage[24];
 static uint32_t webStart=0;
 static bool delayed=false;
+static portMUX_TYPE statusLock=portMUX_INITIALIZER_UNLOCKED;
+static char snapshot[384];
+static uint32_t snapshotTime;
 
 static void refreshStatus(){
     static uint32_t updated;
     const char *usb=adapterUSBStatus();
-    if(lastUsb && !strcmp(usb,lastUsb) && (!station || uint32_t(millis()-updated)<1000))return;
+    if(lastUsb && !strcmp(usb,lastUsb) && uint32_t(millis()-updated)<1000)return;
     updated=millis();
     lastUsb=usb;
-    char msg[256];
-    int used=snprintf(msg,sizeof(msg),"%s|%c",lastMessage,usb[0]);
+    char msg[384];
+    int used=snprintf(msg,sizeof(msg),"%s|%c|DP-NET " NET_VERSION,lastMessage,usb[0]);
     if(station){
-        used+=snprintf(msg+used,sizeof(msg)-used,"|RSSI %d dBm  Wi-Fi loss %lu\n",
+        used+=snprintf(msg+used,sizeof(msg)-used,"  RSSI %d dBm  Wi-Fi loss %lu\n",
             linked?int(WiFi.RSSI()):0,(unsigned long)linkLosses);
         ethernetStats(msg+used,sizeof(msg)-used);
     }
-    state->setValue(reinterpret_cast<const uint8_t*>(msg),strlen(msg));
+    portENTER_CRITICAL(&statusLock);
+    strcpy(snapshot,msg);
+    snapshotTime=updated;
+    portEXIT_CRITICAL(&statusLock);
 }
 static void report(const char *text){
     snprintf(lastMessage,sizeof(lastMessage),"%s",text);
@@ -47,6 +54,21 @@ static void report(const char *text){
 }
 
 class Control:public NimBLECharacteristicCallbacks {
+    void onRead(NimBLECharacteristic *c,NimBLEConnInfo &) override {
+        if(c!=state)return;
+        // NimBLE runs independently of the Arduino loop. Even a blocked
+        // loop must not present an old snapshot as a current reading.
+        char msg[448];
+        portENTER_CRITICAL(&statusLock);
+        strcpy(msg,snapshot);
+        uint32_t captured=snapshotTime;
+        portEXIT_CRITICAL(&statusLock);
+        size_t used=strlen(msg);
+        uint32_t now=millis();
+        snprintf(msg+used,sizeof(msg)-used,"\nBLE %lus  Loop age %lus",
+            (unsigned long)(now/1000),(unsigned long)((now-captured)/1000));
+        c->setValue(reinterpret_cast<const uint8_t*>(msg),strlen(msg));
+    }
     void onWrite(NimBLECharacteristic *c,NimBLEConnInfo &info) override {
         std::string v=c->getValue();
         AdapterCommand cmd={};
@@ -85,7 +107,8 @@ static void bleStart(){
     // A nonempty encrypted read completes pairing before any password bytes.
     config->setValue("1");
     config->setCallbacks(&control);
-    state=svc->createCharacteristic(stateId,NIMBLE_PROPERTY::READ,256);
+    state=svc->createCharacteristic(stateId,NIMBLE_PROPERTY::READ,448);
+    state->setCallbacks(&control);
     report("BOOT");
     svc->start();
     auto adv=NimBLEDevice::getAdvertising();
@@ -175,7 +198,7 @@ static void setupFallback(){
     web.on("/",HTTP_GET,[](){
         if(!webAccess())return;
         String page=F("<!doctype html><meta charset=utf-8><meta name=viewport content='width=device-width,initial-scale=1'>"
-          "<title>DP-NET 0.5.4</title><h2>DP-NET 0.5.4</h2>USB: ");
+          "<title>DP-NET " NET_VERSION "</title><h2>DP-NET " NET_VERSION "</h2>USB: ");
         page+=adapterUSBStatus();
         page+=F("<p>RNDIS — ПК запросил параметры адаптера. USB — устройство настроено, запросов RNDIS пока нет. "
           "WAIT — нет конфигурации USB. FAIL — USB не запущен.</p>"

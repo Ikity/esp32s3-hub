@@ -23,7 +23,8 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
     }
     init{
         view.addView(TextView(a).apply{
-            text="USB Ethernet • RNDIS\nПри раздаче с телефона выберите 2,4 ГГц и WPA2. Обновите прошивку USB Ethernet через OTA до 0.5.4."
+            val version=a.packageManager.getPackageInfo(a.packageName,0).versionName
+            text="DPass Hub $version • USB Ethernet (RNDIS)\nПри раздаче с телефона выберите 2,4 ГГц и WPA2."
         })
         view.addView(network);view.addView(password)
         button("Передать сеть и подключить"){
@@ -48,7 +49,8 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
         })
     }
     fun report(message:String){
-        state.text=message
+        val time=java.text.SimpleDateFormat("HH:mm:ss",java.util.Locale.ROOT).format(java.util.Date())
+        state.text="$message\n$time"
         if(message.startsWith("Роутер:"))password.text.clear()
     }
 }

@@ -2,6 +2,15 @@
 #include <cassert>
 
 int main(){
+    PeerHealth peer;
+    assert(!peer.recover(true,0,10,false)); // no host yet
+    assert(!peer.recover(true,1,11,false));
+    assert(!peer.recover(true,1,14,false));
+    assert(peer.recover(true,1,15,false));
+    assert(!peer.recover(true,1,30,true)); // one attempt per outage
+    assert(!peer.recover(false,1,31,true));
+    assert(!peer.recover(true,2,32,false));
+    assert(peer.recover(true,2,32,true));
     LinkHealth h;
     for(uint32_t t=0;t<120000;t+=100){
         assert(!h.stalled(t,true,false,0));  // idle

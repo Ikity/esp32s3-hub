@@ -29,6 +29,11 @@ struct Frame {uint16_t size; uint8_t bytes[1514];};
 static Frame producer,consumer;
 static QueueHandle_t tx;
 static LinkHealth health;
+static PeerHealth peer;
+static std::atomic<bool> mediaDown(false);
+static std::atomic<uint32_t> probes(0),pingIn(0),pingOut(0);
+static std::atomic<uint32_t> lastUsbTask(0),lastIpTask(0);
+static uint32_t mediaSince,renegotiations;
 static std::atomic<bool> wakePending(false),inFlight(false),rxBlocked(false);
 static std::atomic<uint32_t> received(0),completed(0),dropped(0),usbErrors(0);
 static std::atomic<uint32_t> uplink(0),downlink(0),routeErrors(0),natUsed(0);
@@ -48,6 +53,7 @@ extern "C" void adapter_forward_result(int outbound,int error){
 }
 extern "C" void adapter_nat_count(uint32_t n){natUsed=n;}
 static void usbWake(void *){
+    lastUsbTask=millis();
     wakePending=false;
     if(tud_ready())netd_service();
 }
@@ -67,17 +73,23 @@ extern "C" uint16_t tud_network_xmit_cb(uint8_t *dst,void *src,uint16_t size){
     return size;
 }
 extern "C" void tud_network_init_cb(void){queried=false;inFlight=false;++opens;}
-extern "C" bool adapter_link_up(){return active.load();}
+extern "C" bool adapter_link_up(){return active.load() && !mediaDown.load();}
 extern "C" void adapter_rndis_query(){queried=true;}
 const char *adapterUSBStatus(){
     if(!usbStarted)return "FAIL";
     if(!tud_mounted())return "WAIT";
     return queried?"RNDIS":"USB";
 }
+static bool echoPacket(const uint8_t *data,uint16_t len,uint8_t type){
+    if(len<42 || data[12]!=8 || data[13]!=0 || data[23]!=1 || (data[14]>>4)!=4)return false;
+    unsigned header=(data[14]&15)*4;
+    return header>=20 && len>=22+header && !(data[20]&31) && !data[21] && data[14+header]==type;
+}
 extern "C" bool tud_network_recv_cb(const uint8_t *data,uint16_t len){
     if(!active || len<14 || len>1514)return false;
     if(data[12]!=8 || (data[13]!=0 && data[13]!=6))return false;
     ++received;
+    if(echoPacket(data,len,8))++pingIn;
     auto p=pbuf_alloc(PBUF_RAW,len,PBUF_RAM);
     if(p){
         if(pbuf_take(p,data,len)!=ERR_OK || tcpip_input(p,&usbNet)!=ERR_OK){
@@ -91,6 +103,7 @@ static err_t transmit(struct netif *,struct pbuf *p){
     if(!active || !tud_ready() || p->tot_len>sizeof(producer.bytes))return ERR_IF;
     producer.size=pbuf_copy_partial(p,producer.bytes,p->tot_len,0);
     if(xQueueSend(tx,&producer,0)!=pdTRUE){++dropped;return ERR_MEM;}
+    if(echoPacket(producer.bytes,producer.size,0))++pingOut;
     // The completion callback drains the queue. Do not fill the USB event
     // queue with one redundant deferred callback per Ethernet packet.
     if(!inFlight)wakeUSB();
@@ -191,43 +204,64 @@ bool beginAdapterUSB(){
     usbStarted=USB.begin();
     return usbStarted;
 }
-// Refresh both next-hop ARP entries only during actual forwarding.
+// Probe the PC even if the receive path has gone silent.
 // Run in the lwIP thread and do not send probes outside the two local links.
 static void refreshNeighbors(void *){
     if(!active)return;
+    lastIpTask=millis();
     ip4_addr_t host;
     IP4_ADDR(&host,router[0],router[1],router[2],2);
-    etharp_request(&usbNet,&host);
+    if(etharp_request(&usbNet,&host)==ERR_OK)++probes;
+    static uint32_t lastGateway;
+    if(uint32_t(millis()-lastGateway)<15000)return;
+    lastGateway=millis();
     auto sta=netif_default;
     if(sta && sta!=&usbNet && netif_is_up(sta) && netif_is_link_up(sta)
        && (sta->flags&NETIF_FLAG_ETHARP) && !ip4_addr_isany_val(*netif_ip4_gw(sta)))
         etharp_request(sta,netif_ip4_gw(sta));
 }
 void serviceEthernet(){
-    static uint32_t last,lastArp,previousTraffic;
+    static uint32_t last,lastArp;
     const uint32_t now=millis();
     if(!usbStarted || uint32_t(now-last)<100)return;
     last=now;
     const bool ready=tud_ready();
     if(ready)wakeUSB();
     if(!active)return;
-    if(ready && uint32_t(now-lastArp)>=15000){
+    if(mediaDown){
+        if(uint32_t(now-mediaSince)>=1500)mediaDown=false;
+        return;
+    }
+    if(ready && queried && uint32_t(now-lastArp)>=5000){
         lastArp=now;
-        const uint32_t traffic=uplink.load()+downlink.load();
-        if(traffic!=previousTraffic && tcpip_try_callback(refreshNeighbors,nullptr)==ERR_OK)
-            previousTraffic=traffic;
+        tcpip_try_callback(refreshNeighbors,nullptr);
     }
     const bool waiting=rxBlocked || inFlight || uxQueueMessagesWaiting(tx)!=0;
-    if(health.stalled(now,ready,waiting,completed.load()))++stalls;
+    const bool stalled=health.stalled(now,ready,waiting,completed.load());
+    if(stalled)++stalls;
+    if(peer.recover(ready && queried,received.load(),probes.load(),stalled)){
+        // Request a fresh link negotiation without detaching the USB device
+        // or overwriting an endpoint buffer that the controller still owns.
+        ++renegotiations;
+        mediaSince=now;
+        mediaDown=true;
+        wakeUSB();
+    }
 }
 void ethernetStats(char *buffer,size_t size){
-    snprintf(buffer,size,"USB in/out %lu/%lu\nWi-Fi out/in %lu/%lu\nQ %u/16  NAT %lu/192\nDrop %lu  USBerr %lu  IPerr %lu\nStall %lu TX %d RXblock %d\nUSB open %lu Up %lus RAM %uK",
+    snprintf(buffer,size,"USB in/out %lu/%lu\nWi-Fi out/in %lu/%lu\nQ %u/16  NAT %lu/192\nDrop %lu  USBerr %lu  IPerr %lu\nStall %lu TX %d RXblock %d\nUSB open %lu Up %lus RAM %uK\nPing %lu/%lu ARP %lu Relink %lu",
         (unsigned long)received.load(),(unsigned long)completed.load(),
         (unsigned long)uplink.load(),(unsigned long)downlink.load(),
         tx?unsigned(uxQueueMessagesWaiting(tx)):0,(unsigned long)natUsed.load(),
         (unsigned long)dropped.load(),(unsigned long)usbErrors.load(),(unsigned long)routeErrors.load(),
         (unsigned long)stalls,int(inFlight.load()),int(rxBlocked.load()),
-        (unsigned long)opens.load(),millis()/1000,unsigned(ESP.getFreeHeap()/1024));
+        (unsigned long)opens.load(),millis()/1000,unsigned(ESP.getFreeHeap()/1024),
+        (unsigned long)pingIn.load(),(unsigned long)pingOut.load(),
+        (unsigned long)probes.load(),(unsigned long)renegotiations);
+    const uint32_t usb=lastUsbTask.load(),ip=lastIpTask.load(),now=millis();
+    size_t used=strlen(buffer);
+    snprintf(buffer+used,size-used,"\nUSB/IP age %lu/%lus",
+        (unsigned long)((now-usb)/1000),(unsigned long)((now-ip)/1000));
 }
 void stopEthernet(){
     if(!active.exchange(false))return;
@@ -235,6 +269,7 @@ void stopEthernet(){
     xSemaphoreTake(synced,portMAX_DELAY);
     xQueueReset(tx);
     health=LinkHealth{};
+    mediaDown=false;
     wakeUSB();
 }
 bool startEthernet(IPAddress gateway,IPAddress dns){
@@ -243,6 +278,7 @@ bool startEthernet(IPAddress gateway,IPAddress dns){
     if(!synced)synced=xSemaphoreCreateBinary();
     if(!tx)tx=xQueueCreate(16,sizeof(Frame));
     if(!tx || !synced)return false;
+    peer=PeerHealth(received.load());
     for(int i=0;i<4;i++){router[i]=gateway[i];resolver[i]=dns[i];}
     if(tcpip_callback(configure,&usbNet)!=ERR_OK)return false;
     xSemaphoreTake(synced,portMAX_DELAY);
