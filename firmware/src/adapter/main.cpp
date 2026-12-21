@@ -4,7 +4,7 @@
 #include "../browser_ota.h"
 #include "ethernet.h"
 #include "settings.h"
-#define NET_VERSION "0.5.5"
+#define NET_VERSION "0.5.6"
 
 static const char *service="9ad17663-0a6e-3ba6-8e46-b0897e153860";
 static const char *settings="9ad17663-0a6e-3ba6-8e46-b0897e153861";

@@ -7,6 +7,19 @@ static bool busy[256],blocked;
 static int reject,completions,errors,packets;
 static uint16_t lengths[256];
 static uint8_t sample[1514];
+static uint8_t wire[1600];
+static uint32_t now,wire_len,timeouts;
+static bool halted;
+uint32_t adapter_millis(void){return now;}
+void adapter_pipe_timeout(uint16_t offset,uint16_t total){
+    assert(offset==64 && total==172);
+    ++timeouts;
+}
+void usbd_edpt_stall(uint8_t port,uint8_t ep){
+    assert(ep==IN && busy[ep]);
+    halted=true;
+    wire_len=0;
+}
 static bool link;
 bool adapter_link_up(void){return link;}
 static rndis_indicate_status_t indication;
@@ -21,19 +34,26 @@ void tud_network_init_cb(void){}
 void rndis_class_set_handler(uint8_t *data,int size){assert(0);}
 
 bool usbd_edpt_busy(uint8_t port,uint8_t ep){return busy[ep];}
-bool usbd_edpt_stalled(uint8_t port,uint8_t ep){return false;}
+bool usbd_edpt_stalled(uint8_t port,uint8_t ep){return ep==IN && halted;}
 bool usbd_edpt_xfer(uint8_t port,uint8_t ep,uint8_t *buf,uint16_t size){
     assert(!busy[ep]);
     if(reject==ep){reject=0;return false;}
     busy[ep]=true;
     lengths[ep]=size;
     if(ep==IN && size){
-        assert(size>=44 && size<=1558);
-        uint32_t len=((rndis_data_packet_t*)buf)->MessageLength;
-        assert(size==len+(len%64==0));
-        if(size!=len)assert(buf[len]==0);
-        assert(!memcmp(buf+44,sample,len-44));
-        ++packets;
+        assert(size<=64 && wire_len+size<=1558);
+        memcpy(wire+wire_len,buf,size);
+        wire_len+=size;
+        if(size<64){
+            rndis_data_packet_t hdr;
+            memcpy(&hdr,wire,sizeof(hdr));
+            uint32_t len=hdr.MessageLength;
+            assert(len>=44 && wire_len==len+(len%64==0));
+            if(wire_len!=len)assert(wire[len]==0);
+            assert(!memcmp(wire+44,sample,len-44));
+            ++packets;
+            wire_len=0;
+        }
     }
     return true;
 }
@@ -89,8 +109,11 @@ int main(void){
         tud_network_xmit(sample,n);
         netd_service();
         assert(!can_xmit && busy[IN]);
-        finish(IN);
-        netd_service();
+        if(i%7==0)reject=IN;
+        while(!can_xmit){
+            finish(IN);
+            netd_service();
+        }
         assert(can_xmit && completions==i && packets==i);
         if(i%23==0)reject=OUT;
         finish(OUT);
@@ -100,8 +123,27 @@ int main(void){
     assert(errors>2300);
     tud_network_xmit(sample,128);
     busy[IN]=false;
-    netd_xfer_cb(0,IN,XFER_RESULT_FAILED,128);
+    wire_len=0;
+    netd_xfer_cb(0,IN,XFER_RESULT_FAILED,0);
     netd_service();
-    assert(can_xmit && !busy[IN] && packets==20001 && completions==20000);
+    assert(can_xmit && !busy[IN] && packets==20000 && completions==20000);
+    now=UINT32_MAX-100;
+    tud_network_xmit(sample,128);
+    finish(IN);
+    now+=4999;
+    netd_service();
+    assert(!halted);
+    ++now;
+    netd_service();
+    assert(halted && !can_xmit && timeouts==1);
+    now+=60000;
+    netd_service();
+    assert(timeouts==1 && !can_xmit);
+    halted=busy[IN]=false; // host clears the halted pipe
+    netd_service();
+    assert(can_xmit);
+    tud_network_xmit(sample,1514);
+    while(!can_xmit)finish(IN);
+    assert(packets==20001 && completions==20001);
     return 0;
 }

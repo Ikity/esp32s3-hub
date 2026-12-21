@@ -110,6 +110,11 @@ CFG_TUD_MEM_SECTION tu_static netd_interface_t _netd_itf;
 tu_static bool can_xmit;
 static bool retry_out, retry_in;
 static uint16_t retry_len;
+static uint16_t tx_offset,tx_total;
+static uint32_t submitted_at;
+static bool waiting_clear;
+extern uint32_t adapter_millis(void);
+extern void adapter_pipe_timeout(uint16_t offset,uint16_t total);
 static uint8_t *pending_report;
 static uint16_t report_len;
 extern bool adapter_link_up(void);
@@ -137,11 +142,16 @@ void tud_network_recv_renew(void)
   if (retry_out) adapter_usb_error();
 }
 
-static void do_in_xfer(uint8_t *buf, uint16_t len)
+static void do_in_xfer(void)
 {
+  // Keep the entire submission within one full-speed FIFO packet. A full
+  // packet continues the same host bulk read; only the last one is short.
+  uint16_t len = tx_total - tx_offset;
+  if (len > CFG_TUD_NET_ENDPOINT_SIZE) len = CFG_TUD_NET_ENDPOINT_SIZE;
   can_xmit = false;
   retry_len = len;
-  retry_in = !usbd_edpt_xfer(0, _netd_itf.ep_in, buf, len);
+  submitted_at = adapter_millis();
+  retry_in = !usbd_edpt_xfer(0, _netd_itf.ep_in, len ? transmitted + tx_offset : NULL, len);
   if (retry_in) adapter_usb_error();
 }
 
@@ -151,8 +161,23 @@ void netd_service(void)
 {
   if (!_netd_itf.ep_out || !_netd_itf.ep_in) return;
   if (usbd_edpt_ready(0, _netd_itf.ep_out)) tud_network_recv_renew();
-  if (retry_in && usbd_edpt_ready(0, _netd_itf.ep_in))
-    do_in_xfer(retry_len ? transmitted : NULL, retry_len);
+  if (waiting_clear) {
+    // Let the host issue CLEAR_FEATURE so both ends reset the data toggle.
+    if (usbd_edpt_ready(0, _netd_itf.ep_in)) {
+      waiting_clear = false;
+      can_xmit = true;
+    }
+  } else if (retry_in) {
+    if (usbd_edpt_ready(0, _netd_itf.ep_in)) do_in_xfer();
+  } else if (!can_xmit && tx_total && (uint32_t)(adapter_millis()-submitted_at)>=5000) {
+    // The controller accepted this packet but no callback arrived. Abort
+    // only bulk IN. Never append a partial frame to a later host read.
+    waiting_clear = true;
+    adapter_pipe_timeout(tx_offset,tx_total);
+    usbd_edpt_stall(0, _netd_itf.ep_in);
+    tx_total = 0;
+    adapter_tx_done(false);
+  }
   if (pending_report && usbd_edpt_ready(0, _netd_itf.ep_notif))
     netd_report(pending_report, report_len);
   check_media();
@@ -181,6 +206,8 @@ void netd_init(void)
 {
   can_xmit = false;
   retry_in = retry_out = false;
+  waiting_clear = false;
+  tx_offset = tx_total = 0;
   pending_report = NULL;
   initialized = reply_pending = media_pending = last_link = false;
   adapter_rx_blocked(false);
@@ -469,19 +496,19 @@ bool netd_xfer_cb(uint8_t rhport, uint8_t ep_addr, xfer_result_t result, uint32_
   /* data transmission finished */
   if ( ep_addr == _netd_itf.ep_in )
   {
-    /* TinyUSB requires the class driver to implement ZLP (since ZLP usage is class-specific) */
-
-    if ( result == XFER_RESULT_SUCCESS && xferred_bytes && (0 == (xferred_bytes % CFG_TUD_NET_ENDPOINT_SIZE)) )
-    {
-      do_in_xfer(NULL, 0); /* a ZLP is needed */
+    if (waiting_clear || !tx_total) return true;
+    bool ok = result == XFER_RESULT_SUCCESS && xferred_bytes == retry_len;
+    if (ok) {
+      tx_offset += retry_len;
+      if (tx_offset < tx_total || retry_len == CFG_TUD_NET_ENDPOINT_SIZE) {
+        do_in_xfer();
+        return true;
+      }
     }
-    else
-    {
-      /* we're finally finished */
-      can_xmit = true;
-      adapter_tx_done(result == XFER_RESULT_SUCCESS);
-      adapter_tx_poll(NULL);
-    }
+    tx_total = 0;
+    can_xmit = true;
+    adapter_tx_done(ok);
+    adapter_tx_poll(NULL);
   }
 
   if ( _netd_itf.ecm_mode && (ep_addr == _netd_itf.ep_notif) )
@@ -523,12 +550,13 @@ void tud_network_xmit(void *ref, uint16_t arg)
     hdr->DataOffset = sizeof(rndis_data_packet_t) - offsetof(rndis_data_packet_t, DataOffset);
     hdr->DataLength = len - sizeof(rndis_data_packet_t);
     // RNDIS short-packet termination: one zero byte outside MessageLength.
-    // Avoid a second endpoint submission for exact multiples of 64 bytes.
     if (len % CFG_TUD_NET_ENDPOINT_SIZE == 0 && len < sizeof(transmitted))
       transmitted[len++] = 0;
   }
 
-  do_in_xfer(transmitted, len);
+  tx_offset = 0;
+  tx_total = len;
+  do_in_xfer();
 }
 
 #endif
