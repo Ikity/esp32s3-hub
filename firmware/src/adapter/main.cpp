@@ -8,7 +8,7 @@
 #include <esp_netif_net_stack.h>
 #include <lwip/tcpip.h>
 #if ARDUINO_USB_MODE
-#define NET_VERSION "0.6.7 Wi-Fi"
+#define NET_VERSION "0.6.10 Wi-Fi"
 void wifiTransferSetup();
 void wifiTransferTick(ApControl &);
 bool wifiTransferBusy();
@@ -35,7 +35,7 @@ bool startEthernet(IPAddress,IPAddress){return changeRoute(true);}
 void stopEthernet(){if(routeOK){changeRoute(false);routeOK=false;}}
 void serviceEthernet(){}
 #else
-#define NET_VERSION "0.6.9 DWC2"
+#define NET_VERSION "0.6.10 DWC2"
 static void networkChanged(bool){}
 static bool wifiTransferBusy(){return false;}
 #endif

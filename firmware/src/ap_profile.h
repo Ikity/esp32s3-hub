@@ -29,7 +29,7 @@ inline Profile &profile(){
     if(p.version)return p;
     p.version=1;
     strcpy(p.prefix,"esp32s3");
-    strcpy(p.password,"esp32s3Hub-32");
+    strcpy(p.password,"12345687");
     Preferences prefs;
     if(prefs.begin("hub-ap",true)){
         Profile saved={};

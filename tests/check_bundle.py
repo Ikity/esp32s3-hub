@@ -46,7 +46,7 @@ def verify():
             assert hashlib.sha256(data).hexdigest() == apk.read(src + ".sha256").decode().strip(), env
             assert b"9ad17663-0a6e-3ba6-8e46-b0897e153851" in data, env
             assert b"<title>ESP32-S3 OTA</title>" in data, env
-            for marker in (b"/ap-profile", b"esp32s3Hub-32", b"hub-ap"):
+            for marker in (b"/ap-profile", b"12345687", b"hub-ap"):
                 assert marker in data, (env, marker)
             print(f"{mode}: {len(data)} bytes OK")
         for name in ("esp32s3hub-client.exe", "esp32s3hub-client-linux-amd64"):

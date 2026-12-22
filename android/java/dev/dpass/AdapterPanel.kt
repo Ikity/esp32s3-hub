@@ -181,7 +181,7 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
         button("Удалить настройки с телефона"){forget()}
         button("Забыть сеть и выключить"){forget();send("CLEAR",null)}
         view.addView(TextView(a).apply{
-            text="USB Ethernet: ПК получает интернет по USB. В Wi-Fi режиме включите Share.\n\nПараметры внешней сети хранятся до RESET. Общий профиль AP сохраняется между перезагрузками и прошивками. По умолчанию OTA: esp32s3-Net • esp32s3Hub-32 • http://192.168.4.1/ • admin. Для изменения профиля откройте «Настройки»."
+            text="USB Ethernet: ПК получает интернет по USB. В Wi-Fi режиме включите Share.\n\nПараметры внешней сети хранятся до RESET. Общий профиль AP сохраняется между перезагрузками и прошивками. По умолчанию OTA: esp32s3-Net • 12345687 • http://192.168.4.1/ • admin. Для изменения профиля откройте «Настройки»."
         })
         restore()
     }

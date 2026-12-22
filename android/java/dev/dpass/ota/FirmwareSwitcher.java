@@ -51,7 +51,7 @@ public final class FirmwareSwitcher {
     private static final String[] PASSWORD={"DPassUpdate-32","12345678","DPassLink-32","DPassUSB-32","DPassNet-32"};
     private static final boolean[] HIDDEN={true,false,false,false,false};
     private static final String[] SUFFIX={"Update","HID","Link","USB","Net"};
-    private String prefix="esp32s3", password="esp32s3Hub-32";
+    private String prefix="esp32s3", password="12345687";
     private String sourceSsid,sourcePassword,httpPassword;
     public void setApProfile(String prefix,String password){
         this.prefix=prefix;this.password=password;
@@ -408,7 +408,7 @@ public final class FirmwareSwitcher {
                 } finally { connection.disconnect(); http = null; }
                 ui.post(() -> { if (active(run)) finish(true, "Прошивка " + MODES[target] + " записана. Плата перезагружается.\n" +
                     "Новая AP: "+prefix+"-"+SUFFIX[target]+". Если профиль ещё не записан на плату: esp32s3-"+
-                    SUFFIX[target]+", пароль esp32s3Hub-32. Для настройки имени/пароля откройте «Настройки»."); });
+                    SUFFIX[target]+", пароль 12345687. Для настройки имени/пароля откройте «Настройки»."); });
             } catch (Exception error) {
                 ui.post(() -> { if (active(run)) finish(false, message(error) + (target<0?"":"\nЕсли связь пропала во время записи, проверьте, какая прошивка запустилась.")); });
             }

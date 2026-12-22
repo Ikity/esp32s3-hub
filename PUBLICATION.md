@@ -15,7 +15,7 @@ Desktop clients are named `esp32s3hub-client.exe` and
 ## Shared AP profile
 
 Version 0.6.7 introduces default AP prefix `esp32s3` and common AP/OTA password
-`esp32s3Hub-32`. Settings can write a custom prefix and password to shared NVS
+`12345687`. Settings can write a custom prefix and password to shared NVS
 on the ESP32-S3. Changes take effect after RESET and survive switching among
 all five updated firmware modes. RESET does not erase the profile.
 Keep a record of the password. NVS is not encrypted by this firmware.
