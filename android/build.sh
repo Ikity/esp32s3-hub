@@ -3,6 +3,7 @@
 set -euo pipefail
 root="$(cd "$(dirname "$0")" && pwd)"
 vendor="$root/../firmware/src/adapter/vendor"
+mkdir -p "$root/assets"
 {
   head -n 40 "$vendor/ip4.c.inc"
   head -n 27 "$vendor/ecm_rndis_device.c"
@@ -24,12 +25,18 @@ mkdir -p "$out/res"
 mkdir -p "$out/java"
 mkdir -p "$root/../dist"
 mkdir -p "$root/assets/clients"
+rm -f "$root/assets/clients/DPass.exe" "$root/assets/clients/DPass.exe.size" \
+  "$root/assets/clients/dpass-linux-amd64" "$root/assets/clients/dpass-linux-amd64.size"
 for client in esp32s3hub-client.exe esp32s3hub-client-linux-amd64; do
   cp "$root/../dist/$client" "$root/assets/clients/$client"
   wc -c < "$root/assets/clients/$client" > "$root/assets/clients/$client.size"
 done
 build="$root/../firmware/.pio/build"
+mkdir -p "$root/assets/firmware"
 cd "$root/assets/firmware"
+for legacy in dpass hid wifi storage adapter; do
+  rm -f "$legacy.bin" "$legacy.sha256"
+done
 image(){
   local env="$1" target="$2" name="$3" bin="$build/$1/firmware.bin"
   cmp "$build/esp32s3/partitions.bin" "$build/$env/partitions.bin"
@@ -37,13 +44,13 @@ image(){
   test "$(wc -c < "$bin")" -le 1310720
   cp "$bin" "$target.bin"
   sha256sum "$target.bin" | cut -d' ' -f1 > "$target.sha256"
-  cp "$bin" "$root/../dist/DPass-$name-OTA.bin"
+  cp "$bin" "$root/../dist/ESP32S3-$name-OTA.bin"
 }
-image esp32s3 wifi WiFi
-image storage storage Storage
-image ble dpass USB63
-image hid hid HID
-image adapter adapter Adapter
+image esp32s3 ESP32S3-WiFi-OTA WiFi
+image storage ESP32S3-Storage-OTA Storage
+image ble ESP32S3-USB63-OTA USB63
+image hid ESP32S3-HID-OTA HID
+image adapter ESP32S3-Adapter-OTA Adapter
 cd "$root"
 javac -source 8 -target 8 -classpath "$platform" -d "$out/java" \
   java/com/elysium/keyboardcontroller/MainActivity.java \

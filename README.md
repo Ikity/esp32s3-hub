@@ -6,6 +6,14 @@
 **esp32s3hub-client-linux-amd64**. Android: **ESP32S3 Hub**.
 Идентификаторы пакета Android и протоколов оставлены совместимыми.
 
+Файлы прошивок: `ESP32S3-Adapter-OTA.bin`, `ESP32S3-Storage-OTA.bin`,
+`ESP32S3-WiFi-OTA.bin`, `ESP32S3-USB63-OTA.bin`, `ESP32S3-HID-OTA.bin`.
+В релизе публикуются APK, пять OTA-файлов, два клиента и `SHA256SUMS`.
+ZIP комплекта не публикуется.
+В APK 0.6.8 эти же имена используются для встроенных OTA-образов:
+`assets/firmware/ESP32S3-…-OTA.bin`. Встроенные клиенты называются
+`esp32s3hub-client.exe` и `esp32s3hub-client-linux-amd64`.
+
 В «Настройки» задаются префикс имени AP и один общий пароль всех точек
 платы (включая Share и веб-OTA). По умолчанию:
 

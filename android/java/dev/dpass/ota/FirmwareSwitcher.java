@@ -41,7 +41,7 @@ public final class FirmwareSwitcher {
     private volatile boolean busy, uploading, destroyed;
     private static final String[] MODES={"ESP32S3 BLE","HID","ESP32S3 Wi-Fi","USB Storage","USB Ethernet"};
     private static final String[] TARGETS={"ESP32S3 BLE · USB63","HID","ESP32S3 Wi-Fi","USB Storage","USB Ethernet"};
-    private static final String[] IMAGES={"dpass","hid","wifi","storage","adapter"};
+    private static final String[] IMAGES={"ESP32S3-USB63-OTA","ESP32S3-HID-OTA","ESP32S3-WiFi-OTA","ESP32S3-Storage-OTA","ESP32S3-Adapter-OTA"};
     private static final String[] SSID={"DPass-Update","ESP32Keyboard","DPass-Link","DPass-USB","DPass-Net"};
     private static final String[] PASSWORD={"DPassUpdate-32","12345678","DPassLink-32","DPassUSB-32","DPassNet-32"};
     private static final boolean[] HIDDEN={true,false,true,false,false};

@@ -1,10 +1,9 @@
 """Verify the shipped APK, all five OTA images and the desktop clients.
 
-Run after android/build.sh. With --zip, also assemble a checked release.
+Run after android/build.sh. APK, OTA images and clients are published individually.
 """
 import hashlib
 import re
-import sys
 import zipfile
 from pathlib import Path
 
@@ -21,6 +20,9 @@ IMAGES = [
 
 
 def verify():
+    switcher = (ROOT / "android/java/dev/dpass/ota/FirmwareSwitcher.java").read_text()
+    for _, _, label in IMAGES:
+        assert '"ESP32S3-' + label + '-OTA"' in switcher, label
     # A successful link alone doesn't prove the SDK's legacy USB controller
     # was replaced. Check the objects providing the actual entry points.
     link_map = (BUILD / "adapter/firmware.map").read_text()
@@ -33,8 +35,8 @@ def verify():
     partitions = (BUILD / "esp32s3/partitions.bin").read_bytes()
     with zipfile.ZipFile(files["ESP32S3-Hub.apk"]) as apk:
         for mode, env, label in IMAGES:
-            src = "assets/firmware/" + mode
-            name = "DPass-" + label + "-OTA.bin"
+            name = "ESP32S3-" + label + "-OTA.bin"
+            src = "assets/firmware/" + name[:-4]
             files[name] = DIST / name
             data = apk.read(src + ".bin")
             assert (BUILD / env / "partitions.bin").read_bytes() == partitions, env
@@ -50,25 +52,12 @@ def verify():
         for name in ("esp32s3hub-client.exe", "esp32s3hub-client-linux-amd64"):
             assert files[name].read_bytes() == apk.read("assets/clients/" + name)
             assert files[name].stat().st_size == int(apk.read("assets/clients/" + name + ".size"))
+        expected = {"assets/firmware/ESP32S3-" + label + "-OTA.bin" for _, _, label in IMAGES}
+        assert {n for n in apk.namelist() if n.startswith("assets/firmware/") and n.endswith(".bin")} == expected
+        assert not any(n.startswith("assets/clients/DPass") or n.startswith("assets/clients/dpass-")
+                       for n in apk.namelist())
     return files
 
 
-def pack(files):
-    manifest = (ROOT / "android/AndroidManifest.xml").read_text()
-    version = re.search(r'android:versionName="([\d.]+)"', manifest)[1]
-    archive = DIST / f"ESP32S3-Hub-{version}.zip"
-    with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as out:
-        for name, file in files.items():
-            out.write(file, name)
-        out.writestr("SHA256SUMS", "".join(
-            hashlib.sha256(file.read_bytes()).hexdigest() + "  " + name + "\n"
-            for name, file in files.items()))
-    with zipfile.ZipFile(archive) as check:
-        assert check.testzip() is None
-    print(archive)
-
-
 if __name__ == "__main__":
-    verified = verify()
-    if "--zip" in sys.argv:
-        pack(verified)
+    verify()
