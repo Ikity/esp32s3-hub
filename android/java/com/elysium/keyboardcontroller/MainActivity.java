@@ -31,12 +31,12 @@ import java.util.HashSet;
 import java.util.Set;
 
 public class MainActivity extends Activity {
-    private static final int BACKGROUND = Color.rgb(13, 23, 33);
-    private static final int SURFACE = Color.rgb(24, 39, 53);
-    private static final int SURFACE_ALT = Color.rgb(34, 56, 72);
-    private static final int ACCENT = Color.rgb(93, 225, 230);
-    private static final int TEXT = Color.rgb(232, 244, 246);
-    private static final int MUTED = Color.rgb(157, 183, 191);
+    private static final int BACKGROUND = Color.rgb(250, 250, 250);
+    private static final int SURFACE = Color.rgb(245, 245, 245);
+    private static final int SURFACE_ALT = Color.rgb(224, 224, 224);
+    private static final int ACCENT = Color.rgb(0, 121, 112);
+    private static final int TEXT = Color.rgb(20, 20, 20);
+    private static final int MUTED = Color.rgb(80, 80, 80);
 
     private final ExecutorService network = Executors.newSingleThreadExecutor();
     private final Handler ui = new Handler(Looper.getMainLooper());

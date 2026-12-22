@@ -99,7 +99,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             isSingleLine = true
         }
         receive = Button(this).apply { text = "Скачать с ПК" }
-        status = TextView(this).apply { text = "DPass Hub  •  Подключите ESP32-S3 к ПК"; setPadding(32,18,32,18) }
+        status = TextView(this).apply { text = "ESP32S3 Hub  •  Подключите ESP32-S3 к ПК"; setPadding(32,18,32,18) }
         firmwareButton = Button(this).apply { text = "Выбрать прошивку" }
         firmwareSwitcher = FirmwareSwitcher(this) { updating ->
             pauseHid(updating)
@@ -127,13 +127,13 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         pages.addView(ScrollView(this).apply { addView(layout) })
         pages.addView(hidPanel)
         pages.addView(ScrollView(this).apply {addView(storage.view)})
-        pages.addView(LinearLayout(this).apply {
+        val settingsPage=LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(32,48,32,32)
             addView(TextView(this@MainActivity).apply {
                 text = "Прошивки ESP32-S3\n\nBLE — файлы по Bluetooth\nHID — клавиатура и мышь\nWi-Fi — файлы и LocalSend\nUSB Storage — диск без клиента ПК\nUSB Ethernet — Wi-Fi-адаптер для ПК\n\nВыберите сначала текущую, затем нужную прошивку. Смена вкладки не перепрошивает плату."
             })
             addView(firmwareButton)
-        })
+        }
         fun select(index: Int) {
             if (pages.displayedChild == 2 && index != 2) pauseHid(false)
             pages.displayedChild = index
@@ -154,11 +154,12 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             }
         }
         pages.addView(ScrollView(this).apply{addView(ethernet.view)})
-        listOf("Wi-Fi","BLE","HID","USB","OTA","Терминал","Сеть").forEachIndexed { i,title ->
+        pages.addView(settingsPage)
+        listOf("Wi-Fi","BLE","HID","USB","Терминал","Сеть","Настройки").forEachIndexed { i,title ->
             tabs.addView(Button(this).apply {
                 text=title;isAllCaps=false;textSize=13f;setPadding(0,0,0,0)
                 setOnClickListener { select(i) }
-            }, LinearLayout.LayoutParams(0,-2,if(i==5)1.9f else 1f))
+            }, LinearLayout.LayoutParams(0,-2,if(i==4 || i==6)1.6f else 1f))
         }
         select(if(storage.running)3 else 0)
         root.addView(tabs)
@@ -170,7 +171,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                 setOnClickListener {
                     if(storage.running)show("Сначала отключите USB-диск")
                     else if(busy || wifi.running || firmwareSwitcher.isBusy)show("Дождитесь окончания операции")
-                    else {downloading=false;command=if(pages.displayedChild==6)"NET:$cmd" else cmd;checkPermissionsAndScan()}
+                    else {downloading=false;command=if(pages.displayedChild==5)"NET:$cmd" else cmd;checkPermissionsAndScan()}
                 }
             },LinearLayout.LayoutParams(0,-2,1f))
         }

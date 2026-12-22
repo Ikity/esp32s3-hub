@@ -1,4 +1,6 @@
-# DPass Hub • ESP32-S3
+# ESP32S3 Hub • ESP32-S3
+
+> Preview: English/Russian language selection and complete interface translations are not yet available. See [PUBLICATION.md](PUBLICATION.md).
 
 Один APK, пять сменных прошивок и общий USB-клиент для Windows и Linux.
 Wi-Fi и Bluetooth нужны на телефоне и плате. ПК подключён только через
