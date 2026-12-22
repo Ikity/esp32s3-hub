@@ -61,6 +61,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
     private lateinit var pathInput: EditText
     private lateinit var firmwareButton: Button
     private lateinit var firmwareSwitcher: FirmwareSwitcher
+    private lateinit var boardProfile:BoardProfile
     private var selected: Uri? = null
     private var target: Uri? = null
     private var requestedPath = ""
@@ -111,7 +112,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         }
         firmwareButton.setOnClickListener {
             if(storage.running) show("Сначала извлеките диск на ПК и отключите его на вкладке USB")
-            else if (!busy && !wifi.running) firmwareSwitcher.show()
+            else if (!busy && !wifi.running && !boardProfile.busy) firmwareSwitcher.show()
         }
         layout.addView(TextView(this).apply { text = "DPass BLE  •  До 16 МиБ\nЗапустите DPass на компьютере." })
         layout.addView(pick, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, -2))
@@ -133,6 +134,10 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                 text = "Прошивки ESP32-S3\n\nBLE — файлы по Bluetooth\nHID — клавиатура и мышь\nWi-Fi — файлы и LocalSend\nUSB Storage — диск без клиента ПК\nUSB Ethernet — Wi-Fi-адаптер для ПК\n\nВыберите сначала текущую, затем нужную прошивку. Смена вкладки не перепрошивает плату."
             })
             addView(firmwareButton)
+            boardProfile=BoardProfile(this@MainActivity,{!busy && !storage.running && !wifi.running && !firmwareSwitcher.isBusy}){
+                firmwareSwitcher.setApProfile(it.prefix,it.password)
+            }
+            addView(boardProfile.view)
         }
         fun select(index: Int) {
             if (pages.displayedChild == 2 && index != 2) pauseHid(false)
@@ -146,7 +151,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         val terminal=TerminalPanel(this,wifi){show(it)}
         pages.addView(ScrollView(this).apply {addView(terminal.view)})
         ethernet=AdapterPanel(this){cmd,data->
-            if(storage.running || busy || wifi.running || firmwareSwitcher.isBusy){
+            if(storage.running || busy || wifi.running || firmwareSwitcher.isBusy || boardProfile.busy){
                 data?.fill(0);show("Дождитесь окончания операции")
             }else{
                 routerData?.fill(0);routerData=data
@@ -464,9 +469,10 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
                 else->""
             }
             if(s=="CONNECTING" && command!="NET:STATUS"){readStatus(g,1500);return}
+            val apPrefix=runCatching{apCredentials(this@MainActivity).prefix}.getOrDefault("esp32s3")
             val msg=when(s){
-                "OTA"->if(usb.contains("DPass Wi-Fi"))"OTA включено • DPass-Link" else "OTA включено • DPass-Net"
-                "HIDDEN"->if(usb.contains("DPass Wi-Fi"))"OTA включено • скрытая DPass-Link" else "OTA включено • скрытая DPass-Net"
+                "OTA"->if(usb.contains("DPass Wi-Fi"))"OTA включено • $apPrefix-Link" else "OTA включено • $apPrefix-Net"
+                "HIDDEN"->if(usb.contains("DPass Wi-Fi"))"OTA включено • скрытая $apPrefix-Link" else "OTA включено • скрытая $apPrefix-Net"
                 "OFF"->"Адаптер и точка выключены"
                 "CLEARED"->"Настройки сети удалены"
                 "CONNECTING"->"Подключение к роутеру…"
@@ -777,6 +783,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
     override fun onDestroy() {
         super.onDestroy()
         firmwareSwitcher.close()
+        boardProfile.close()
         routerData?.fill(0);routerData=null
         wifi.close()
         storage.close()

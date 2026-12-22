@@ -49,7 +49,7 @@ class WifiPanel(private val a: Activity, private val ready: ()->Boolean,
     }
     init {
         label("Управление точкой по BLE • все прошивки\nАвтоотключение через 5 минут простоя.")
-        label("Wi-Fi: DPass-Link   •   DPassLink-32\nHID: ESP32Keyboard   •   12345678\nUSB: DPass-USB   •   DPassUSB-32\nBLE: DPass-Update   •   DPassUpdate-32")
+        label("AP по умолчанию: esp32s3-Link / HID / USB / Update / Net\nОбщий пароль: esp32s3Hub-32\nПрефикс и пароль меняются в «Настройки».")
         button("Открыть настройки Wi-Fi"){a.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))}
         label("Файлы компьютера")
         view.addView(key)
@@ -100,7 +100,7 @@ class WifiPanel(private val a: Activity, private val ready: ()->Boolean,
             val prefixes=listOf("192.168.4.","192.168.78.","172.26.78.")
             val prefix=prefixes.firstOrNull{p->cm.getLinkProperties(net)?.linkAddresses?.any{it.address.hostAddress?.startsWith(p)==true}==true}
             prefix?.let{net to "${it}1"}
-        }?:error("Подключитесь к DPass-Link или DPass-Share")
+        }?:error("Подключитесь к AP платы: <префикс>-Link или <префикс>-Share")
         return (wifi.openConnection(URL("http://$host:53317/pc/$path")) as HttpURLConnection).apply{
             active=this; connectTimeout=7000;readTimeout=60000;instanceFollowRedirects=false
             setRequestProperty("X-DPass-Key",access)

@@ -87,16 +87,16 @@ internal class DiskSession(private val a:Context,private val job:DiskRequest,pri
     }
     private fun clients():DiskItem{
         val root=DiskItem("")
-        for(name in listOf("DPass.exe","dpass-linux-amd64")){
+        for(name in listOf("esp32s3hub-client.exe","esp32s3hub-client-linux-amd64")){
             val path="clients/$name"
             val size=a.assets.open("$path.size").bufferedReader().use{it.readText().trim().toLong()}
             root.children+=DiskItem(name,size){a.assets.open(path)}
         }
-        val note=("DPass Hub | Windows & Linux x64\r\n"+
+        val note=("ESP32S3 Hub | Windows & Linux x64\r\n"+
             "1. Copy your client to the PC before ejecting the USB disk.\r\n"+
             "2. Eject DPASS USB, then select OTA > USB Storage > DPass Wi-Fi or BLE on Android.\r\n"+
-            "3. Windows: run DPass.exe\r\n"+
-            "   Linux: chmod +x dpass-linux-amd64 && ./dpass-linux-amd64\r\n").toByteArray()
+            "3. Windows: run esp32s3hub-client.exe\r\n"+
+            "   Linux: chmod +x esp32s3hub-client-linux-amd64 && ./esp32s3hub-client-linux-amd64\r\n").toByteArray()
         root.children+=DiskItem("README.txt",note.size.toLong()){note.inputStream()}
         return root
     }

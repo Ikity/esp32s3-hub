@@ -104,7 +104,7 @@ class StoragePanel(private val a:Activity,private val ready:()->Boolean,private 
         }else display()
     }
     init {
-        label("USB Storage • сеть DPass-USB, пароль DPassUSB-32. Для записи обновите USB Storage через OTA.")
+        label("USB Storage • по умолчанию esp32s3-USB / esp32s3Hub-32. Общий профиль AP — в «Настройки».")
         buttons+=button("Настройки Wi-Fi"){a.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))}
         view.addView(state)
         stopButton=button("Отключить / отменить"){DiskService.stop()}

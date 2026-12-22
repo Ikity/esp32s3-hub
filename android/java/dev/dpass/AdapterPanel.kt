@@ -38,11 +38,10 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
     private val port=field("Порт").apply{inputType=InputType.TYPE_CLASS_NUMBER;setText("1080")}
     private val login=field("Логин • необязательно")
     private val secret=field("Пароль SOCKS5",true)
-    private val share=CheckBox(a).apply{text="Раздавать по Wi-Fi • DPass-Share";isSaveEnabled=false}
-    private val ap=field("Пароль DPass-Share • 8–32 байта",true)
+    private val share=CheckBox(a).apply{text="Раздавать по Wi-Fi • <префикс>-Share";isSaveEnabled=false}
     private val profile=NetworkProfile(a)
     private val texts=mapOf("ssid" to network,"wifi" to password,"host" to host,"port" to port,
-        "login" to login,"secret" to secret,"ap" to ap,"primary" to primary,"secondary" to secondary)
+        "login" to login,"secret" to secret,"primary" to primary,"secondary" to secondary)
     private val flags=linkedMapOf("share" to share,"proxy" to proxy,"auth" to auth,"fallback" to fallback,"gateway" to gateway,"directPing" to directPing,"routerDns" to routerDns)
     private var lastSaved=""
     private fun serialize()=JSONObject().apply{
@@ -102,11 +101,11 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
         }
         fun bytes(v:EditText,on:Boolean)=if(on)v.text.toString().toByteArray() else byteArrayOf()
         val credentials=use && auth.isChecked
-        val user=bytes(login,credentials);val key=bytes(secret,credentials);val access=bytes(ap,share.isChecked)
+        val user=bytes(login,credentials);val key=bytes(secret,credentials)
+        val access=if(share.isChecked)"enabled!".toByteArray() else byteArrayOf()
         if(credentials && (user.size !in 1..32 || key.size !in 1..32)){
             state.text="Для авторизации нужны и логин, и пароль, до 32 байт каждый.";return
         }
-        if(share.isChecked && access.size !in 8..32){state.text="Введите пароль DPass-Share: 8–32 байта.";return}
         val fields=listOf(name,pass,user,key,access)
         val custom=use && !routerDns.isChecked
         val data=ByteArray(13+fields.sumOf{it.size}+if(custom)8 else 0)
@@ -138,12 +137,12 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
     init{
         view.addView(TextView(a).apply{
             val version=a.packageManager.getPackageInfo(a.packageName,0).versionName
-            text="DPass Hub $version • USB Ethernet / DPass Wi-Fi\nРоутер: 2,4 ГГц и WPA2. Настройки автоматически сохраняются на телефоне в зашифрованном виде."
+            text="ESP32S3 Hub $version • USB Ethernet / Wi-Fi\nРоутер: 2,4 ГГц и WPA2. Настройки автоматически сохраняются на телефоне в зашифрованном виде."
         })
         button("Выбрать доступную сеть (SSID)"){send("SCAN",null)}
         view.addView(network);view.addView(password)
-        view.addView(share);view.addView(ap);ap.visibility=View.GONE
-        share.setOnCheckedChangeListener{_,v->ap.visibility=if(v)View.VISIBLE else View.GONE}
+        view.addView(share)
+        view.addView(TextView(a).apply{text="Имя и пароль AP, включая Share, общие для всех прошивок. Изменяются в «Настройки»."})
         view.addView(proxy)
         val options=LinearLayout(a).apply{
             orientation=LinearLayout.VERTICAL;visibility=View.GONE
@@ -176,7 +175,7 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
         button("Удалить настройки с телефона"){forget()}
         button("Забыть сеть и выключить"){forget();send("CLEAR",null)}
         view.addView(TextView(a).apply{
-            text="USB Ethernet: ПК получает интернет по USB, раздача Wi-Fi необязательна. DPass Wi-Fi: включите DPass-Share для раздачи интернета.\n\nНастройки на плате хранятся до RESET. Для обновления нажмите «Включить OTA». В USB Ethernet после RESET доступна DPass-Net (DPassNet-32) • http://192.168.4.1/ • admin / DPassUpdate-32. Веб-форма подключает напрямую."
+            text="USB Ethernet: ПК получает интернет по USB. В Wi-Fi режиме включите Share.\n\nПараметры внешней сети хранятся до RESET. Общий профиль AP сохраняется между перезагрузками и прошивками. По умолчанию OTA: esp32s3-Net • esp32s3Hub-32 • http://192.168.4.1/ • admin. Для изменения профиля откройте «Настройки»."
         })
         restore()
     }

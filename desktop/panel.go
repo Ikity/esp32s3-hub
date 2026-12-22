@@ -54,7 +54,7 @@ func controlPanel(inbox, share string) {
 		p.Inbox = abs
 	}
 	log.SetOutput(io.MultiWriter(os.Stderr, p))
-	fmt.Println("DPass Hub:", url)
+	fmt.Println("ESP32S3 Hub client:", url)
 	var cmd *exec.Cmd
 	switch runtime.GOOS {
 	case "windows":
@@ -109,7 +109,7 @@ func controlPanel(inbox, share string) {
 }
 
 var page = template.Must(template.New("panel").Parse(`<!doctype html>
-<html lang="ru"><meta charset="utf-8"><title>DPass Hub</title>
+<html lang="ru"><meta charset="utf-8"><title>ESP32S3 Hub client</title>
 {{if .Started}}<meta http-equiv="refresh" content="4">{{end}}
 <style>
 body{background:#0d1721;color:#e8f4f6;font:16px system-ui;margin:9vh auto;max-width:620px;padding:0 20px}
@@ -119,7 +119,7 @@ select,input,button{box-sizing:border-box;font:inherit;width:100%;margin:8px 0 1
 input,select{background:#223848;color:white}button{background:#5de1e6;color:#0d1721;font-weight:bold;cursor:pointer}
 input[type=checkbox]{width:auto;margin-right:8px;accent-color:#5de1e6}
 </style>
-<small>ESP32-S3　 /　 BLE + WI-FI</small><h1>DPass Hub</h1>
+<small>ESP32-S3　 /　 BLE + WI-FI</small><h1>ESP32S3 Hub client</h1>
 <p>Приём файлов USB · LocalSend</p><main>
 {{if .Started}}
 <b>{{.Port}}</b><p>Приём: {{.Inbox}}<br>Доступ с телефона: {{if .Share}}{{.Share}}{{else}}выключен{{end}}</p>
@@ -130,10 +130,10 @@ input[type=checkbox]{width:auto;margin-right:8px;accent-color:#5de1e6}
 {{else}}
 <p>{{.Error}}</p><form method="post">
 <label>Порт ESP32<select name="port" required>{{range .Ports}}<option>{{.}}</option>{{else}}<option value="">Подключите плату и обновите страницу</option>{{end}}</select></label>
-<label>Пароль для DPass Hub по Wi-Fi<input type="password" name="password" autocomplete="new-password" placeholder="{{if .Saved}}Сохранён • оставьте пустым или задайте новый{{else}}Задайте один раз • без него только BLE и LocalSend{{end}}"></label>
+<label>Пароль для ESP32S3 Hub по Wi-Fi<input type="password" name="password" autocomplete="new-password" placeholder="{{if .Saved}}Сохранён • оставьте пустым или задайте новый{{else}}Задайте один раз • без него только BLE и LocalSend{{end}}"></label>
 <label>Папка автоприёма<input name="in" value="{{.Inbox}}" required></label>
 <label>Папка для скачивания на телефон<input name="share" value="{{.Share}}" placeholder="Пусто — доступ выключен"></label>
-<label><input type="checkbox" name="terminal" {{if .Terminal}}checked{{end}}>Терминал • требуется пароль DPass</label>
+<label><input type="checkbox" name="terminal" {{if .Terminal}}checked{{end}}>Терминал • требуется пароль клиента</label>
 <p>Быстрые показатели доступны сразу, команды оболочки подтверждаются в консоли DPass.</p>
 <button>Запустить мост</button></form>
 <small>Для HID клиент не требуется. Для BLE содержимое общей папки доступно без ключа.</small>

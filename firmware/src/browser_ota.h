@@ -13,6 +13,15 @@ public:
     void begin(WebServer& server, ApControl& radio, void (*beforeWrite)() = nullptr) {
         detach = beforeWrite;
         http = &server;
+        http->on("/ap-profile",HTTP_POST,[this,&radio](){
+            if(!authorize())return;
+            if(busy()){http->send(409,"text/plain","Busy");return;}
+            radio.touch();
+            if(!HubAP::save(http->arg("prefix"),http->arg("password"))){
+                http->send(400,"text/plain","Invalid profile or NVS write failed");return;
+            }
+            http->send(200,"text/plain","Saved; restart the board to apply");
+        });
         http->on("/update", HTTP_GET, [this,&radio]() {
             if (!authorize()) return;
             radio.touch();
@@ -58,7 +67,7 @@ private:
     String error;
 
     bool authorize() {
-        if (!http->authenticate("admin", "DPassUpdate-32")) {
+        if (!http->authenticate("admin", HubAP::password())) {
             http->requestAuthentication();
             return false;
         }
@@ -75,7 +84,7 @@ private:
     void upload() {
         HTTPUpload& part = http->upload();
         // Check before every flash operation, not just at the end of the POST.
-        if (!http->authenticate("admin", "DPassUpdate-32")) return;
+        if (!http->authenticate("admin", HubAP::password())) return;
         if (part.status == UPLOAD_FILE_START) {
             if (reboot) return;
             stop();

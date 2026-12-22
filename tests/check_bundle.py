@@ -27,11 +27,11 @@ def verify():
     assert "dcd_esp32sx.c.obj" not in link_map
     for symbol in ("dcd_init", "dcd_edpt_xfer", "dcd_int_handler"):
         assert re.search(r"\.text\." + symbol + r"\s+0x\w+\s+0x\w+\s+\S*adapter/dwc2\.c\.o", link_map), symbol
-    files = {name: DIST / name for name in ("DPass-Hub.apk", "DPass.exe", "dpass-linux-amd64")}
+    files = {name: DIST / name for name in ("ESP32S3-Hub.apk", "esp32s3hub-client.exe", "esp32s3hub-client-linux-amd64")}
     files["README.md"] = ROOT / "README.md"
     files["adapter-notices.txt"] = ROOT / "android/assets/adapter-notices.txt"
     partitions = (BUILD / "esp32s3/partitions.bin").read_bytes()
-    with zipfile.ZipFile(files["DPass-Hub.apk"]) as apk:
+    with zipfile.ZipFile(files["ESP32S3-Hub.apk"]) as apk:
         for mode, env, label in IMAGES:
             src = "assets/firmware/" + mode
             name = "DPass-" + label + "-OTA.bin"
@@ -44,8 +44,10 @@ def verify():
             assert hashlib.sha256(data).hexdigest() == apk.read(src + ".sha256").decode().strip(), env
             assert b"9ad17663-0a6e-3ba6-8e46-b0897e153851" in data, env
             assert b"<title>ESP32-S3 OTA</title>" in data, env
+            for marker in (b"/ap-profile", b"esp32s3Hub-32", b"hub-ap"):
+                assert marker in data, (env, marker)
             print(f"{mode}: {len(data)} bytes OK")
-        for name in ("DPass.exe", "dpass-linux-amd64"):
+        for name in ("esp32s3hub-client.exe", "esp32s3hub-client-linux-amd64"):
             assert files[name].read_bytes() == apk.read("assets/clients/" + name)
             assert files[name].stat().st_size == int(apk.read("assets/clients/" + name + ".size"))
     return files
@@ -54,7 +56,7 @@ def verify():
 def pack(files):
     manifest = (ROOT / "android/AndroidManifest.xml").read_text()
     version = re.search(r'android:versionName="([\d.]+)"', manifest)[1]
-    archive = DIST / f"DPass-Hub-{version}.zip"
+    archive = DIST / f"ESP32S3-Hub-{version}.zip"
     with zipfile.ZipFile(archive, "w", zipfile.ZIP_DEFLATED) as out:
         for name, file in files.items():
             out.write(file, name)

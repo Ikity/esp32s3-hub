@@ -4,19 +4,20 @@
 #include <WebServer.h>
 #include <atomic>
 #include "ap_timer.h"
+#include "ap_profile.h"
 
 constexpr const char *AP_SERVICE="9ad17663-0a6e-3ba6-8e46-b0897e153850";
 constexpr const char *AP_CONTROL="9ad17663-0a6e-3ba6-8e46-b0897e153851";
 
 class ApControl {
-    const char *ssid, *password;
+    const char *suffix;
     std::atomic<char> pending{0};
     char mode=0;
     ApTimer timer;
     uint32_t sampled=0;
     uint8_t stations=0;
 public:
-    ApControl(const char* name,const char* pw):ssid(name),password(pw){}
+    explicit ApControl(const char* ending):suffix(ending){}
     bool enabled() const{return mode!=0;}
     void touch(){timer.touch(millis());}
     // BLE callbacks only publish a command; all radio/server operations
@@ -48,9 +49,10 @@ public:
             stations=0;
         }
         if(cmd=='0')return;
+        String actual=HubAP::name(suffix);
         WiFi.persistent(false);
         WiFi.mode(WIFI_AP);
-        if(!WiFi.softAP(ssid,password,6,cmd=='1',1)){WiFi.mode(WIFI_OFF);return;}
+        if(!WiFi.softAP(actual.c_str(),HubAP::password(),6,cmd=='1',1)){WiFi.mode(WIFI_OFF);return;}
         mode=cmd;
         web.begin();
         if(change)change(true);

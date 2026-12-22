@@ -39,7 +39,7 @@ func main() {
 	if flag.NArg() == 1 && *port != "" && *password == "" {
 		*password = flag.Arg(0)
 	} else if flag.NArg() != 0 {
-		log.Fatal("Usage: DPass COM5 [password] [-in directory] [-share directory]")
+		log.Fatal("Usage: esp32s3hub-client COM5 [password] [-in directory] [-share directory]")
 	}
 	if *port == "" {
 		if *password != "" || *terminal {
@@ -74,7 +74,7 @@ func newService(inbox, share, password string, terminal bool) (*service, error) 
 		s.key, err = configurePassword(path, password)
 	}
 	if err == nil && terminal && len(s.key) == 0 {
-		err = fmt.Errorf("Для терминала нужен пароль DPass")
+		err = fmt.Errorf("Для терминала нужен пароль esp32s3hub-client")
 	}
 	if err == nil && terminal {
 		for _, f := range []*os.File{os.Stdin, os.Stdout} {
@@ -94,7 +94,7 @@ func newService(inbox, share, password string, terminal bool) (*service, error) 
 	return s, nil
 }
 func connect(port string, s *service) {
-	fmt.Printf("DPass Hub 0.5.3 | BLE + WiFi | %s\nReceive: %s\n", port, s.inbox)
+	fmt.Printf("ESP32S3 Hub client 0.6.7 | BLE + WiFi | %s\nReceive: %s\n", port, s.inbox)
 	if s.terminal != nil {
 		log.Print("Terminal: instant status queries; shell commands require local confirmation")
 		go s.terminal.console(os.Stdin, os.Stdout)

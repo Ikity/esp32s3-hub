@@ -131,7 +131,7 @@ uint8_t parseModifiers(const String& text) {
 WiFiAP::WiFiAP(USBHIDKeyboard& keyboard, USBHIDMouse& mouse, USBHIDConsumerControl& consumer)
     : _server(80), _keyboard(keyboard), _mouse(mouse), _consumer(consumer) {}
 
-ApControl radio("ESP32Keyboard","12345678");
+ApControl radio("HID");
 void WiFiAP::begin() {
     _server.on("/", HTTP_GET, [this]() { handleRoot(); });
     _server.on("/status", HTTP_GET, [this]() {

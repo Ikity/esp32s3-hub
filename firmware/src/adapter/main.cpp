@@ -8,7 +8,7 @@
 #include <esp_netif_net_stack.h>
 #include <lwip/tcpip.h>
 #if ARDUINO_USB_MODE
-#define NET_VERSION "0.6.5 Wi-Fi"
+#define NET_VERSION "0.6.7 Wi-Fi"
 void wifiTransferSetup();
 void wifiTransferTick(ApControl &);
 bool wifiTransferBusy();
@@ -35,7 +35,7 @@ bool startEthernet(IPAddress,IPAddress){return changeRoute(true);}
 void stopEthernet(){if(routeOK){changeRoute(false);routeOK=false;}}
 void serviceEthernet(){}
 #else
-#define NET_VERSION "0.6.5 DWC2"
+#define NET_VERSION "0.6.7 DWC2"
 static void networkChanged(bool){}
 static bool wifiTransferBusy(){return false;}
 #endif
@@ -47,9 +47,9 @@ static NimBLECharacteristic *state;
 static WebServer web(80);
 static BrowserOta ota;
 #if ARDUINO_USB_MODE
-static ApControl radio("DPass-Link","DPassLink-32");
+static ApControl radio("Link");
 #else
-static ApControl radio("DPass-Net","DPassNet-32");
+static ApControl radio("Net");
 #endif
 static bool sharing;
 static QueueHandle_t commands;
@@ -139,7 +139,7 @@ static void refreshStatus(){
                     unsigned(saved.route.port),saved.route.gateway?" (gateway)":"",saved.route.directPing?"DIRECT":"OFF");
             }
         }
-        used+=snprintf(msg+used,sizeof(msg)-used,"%s",sharing?"AP DPass-Share • ":"");
+        used+=snprintf(msg+used,sizeof(msg)-used,"%s",sharing?"AP Share • ":"");
         if(saved.route.port)proxyStats(msg+used,sizeof(msg)-used);
         else snprintf(msg+used,sizeof(msg)-used,"DIRECT");
         used=strlen(msg);msg[used++]='\n';
@@ -299,7 +299,7 @@ static netif *startSharing(IPAddress gateway,IPAddress dns){
     sharing=true;
     gateway[2]=78;
     if(!WiFi.softAPConfig(gateway,gateway,IPAddress(255,255,255,0)) ||
-       !WiFi.softAP("DPass-Share",saved.route.ap,WiFi.channel(),false,4))return nullptr;
+       !WiFi.softAP(HubAP::name("Share").c_str(),HubAP::password(),WiFi.channel(),false,4))return nullptr;
     auto ap=esp_netif_get_handle_from_ifkey("WIFI_AP_DEF");
     if(!ap)return nullptr;
     auto stopped=esp_netif_dhcps_stop(ap);
@@ -371,7 +371,7 @@ static void maintain(){
     report(status.c_str());
 }
 static bool webAccess(){
-    if(!web.authenticate("admin","DPassUpdate-32")){
+    if(!web.authenticate("admin",HubAP::password())){
         web.requestAuthentication();
         return false;
     }

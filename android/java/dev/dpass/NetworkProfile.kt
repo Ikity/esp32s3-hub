@@ -12,9 +12,9 @@ import javax.crypto.SecretKey
 import javax.crypto.spec.GCMParameterSpec
 
 /** One local profile, including hidden fields when a feature is switched off. */
-internal class NetworkProfile(context:Context) {
-    private val prefs=context.getSharedPreferences("network",Context.MODE_PRIVATE)
-    private val alias="dev.dpass.hub.network.v1"
+internal class NetworkProfile(context:Context,name:String="network") {
+    private val prefs=context.getSharedPreferences(name,Context.MODE_PRIVATE)
+    private val alias="dev.dpass.hub.$name.v1"
     private fun store()=KeyStore.getInstance("AndroidKeyStore").apply {load(null)}
     private fun key():SecretKey {
         (store().getKey(alias,null) as? SecretKey)?.let{return it}

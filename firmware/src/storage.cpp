@@ -14,7 +14,7 @@ static WiFiServer listener(53400);
 static WiFiClient phone;
 static WebServer web(80);
 static BrowserOta ota;
-static ApControl radio("DPass-USB","DPassUSB-32");
+static ApControl radio("USB");
 static SemaphoreHandle_t ioLock, diskLock;
 static std::atomic<bool> online(false);
 static std::atomic<bool> writable(false);

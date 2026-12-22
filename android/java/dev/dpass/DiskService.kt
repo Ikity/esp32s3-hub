@@ -58,7 +58,7 @@ internal class DiskService:Service(){
             val stop=PendingIntent.getService(this,1,Intent(this,DiskService::class.java).setAction(STOP),PendingIntent.FLAG_IMMUTABLE)
             val note=Notification.Builder(this,CHANNEL)
                 .setSmallIcon(android.R.drawable.stat_notify_sync)
-                .setContentTitle(if(job.export!=null)"DPass • экспорт" else "DPass • USB-диск")
+                .setContentTitle(if(job.export!=null)"ESP32S3 Hub • экспорт" else "ESP32S3 Hub • USB-диск")
                 .setContentText(if(job.export!=null)"Копирование файлов" else "Перед отключением извлеките диск на ПК")
                 .setOngoing(true).setContentIntent(open)
                 .addAction(Notification.Action.Builder(null,"Отключить",stop).build()).build()

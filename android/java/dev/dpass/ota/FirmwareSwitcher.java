@@ -39,12 +39,18 @@ public final class FirmwareSwitcher {
     private AlertDialog progress;
     private volatile HttpURLConnection http;
     private volatile boolean busy, uploading, destroyed;
-    private static final String[] MODES={"DPass BLE","HID","DPass Wi-Fi","USB Storage","USB Ethernet"};
-    private static final String[] TARGETS={"DPass BLE · USB63","HID","DPass Wi-Fi","USB Storage","USB Ethernet"};
+    private static final String[] MODES={"ESP32S3 BLE","HID","ESP32S3 Wi-Fi","USB Storage","USB Ethernet"};
+    private static final String[] TARGETS={"ESP32S3 BLE · USB63","HID","ESP32S3 Wi-Fi","USB Storage","USB Ethernet"};
     private static final String[] IMAGES={"dpass","hid","wifi","storage","adapter"};
     private static final String[] SSID={"DPass-Update","ESP32Keyboard","DPass-Link","DPass-USB","DPass-Net"};
     private static final String[] PASSWORD={"DPassUpdate-32","12345678","DPassLink-32","DPassUSB-32","DPassNet-32"};
     private static final boolean[] HIDDEN={true,false,true,false,false};
+    private static final String[] SUFFIX={"Update","HID","Link","USB","Net"};
+    private String prefix="esp32s3", password="esp32s3Hub-32";
+    private String sourceSsid,sourcePassword,httpPassword;
+    public void setApProfile(String prefix,String password){
+        this.prefix=prefix;this.password=password;
+    }
     private boolean hidden;
     private int source, target;
     private int generation;
@@ -70,16 +76,39 @@ public final class FirmwareSwitcher {
 
     private void confirm(int destination) {
         target=destination;
-        String note = "Текущая сеть: "+SSID[source]+". Если точка выключена, включите её по BLE. Для старых прошивок BLE, HID и USB можно нажать RESET.";
+        String note = "Включите OTA по BLE. Проверьте текущий SSID и пароль. Для первой установки поверх 0.6.6 и старее выберите старую прошивку ниже.";
         if(source==3)note="Сначала извлеките диск на ПК. "+note;
-        if(source==4)note="Сначала нажмите «Сеть → Включить OTA» или RESET. Подключение ПК к роутеру отключится. Сеть обновления: DPass-Net.";
+        if(source==4)note="Сначала нажмите «Сеть → Включить OTA» или RESET. Подключение ПК к роутеру отключится. "+note;
+        android.widget.LinearLayout fields=new android.widget.LinearLayout(activity);
+        fields.setOrientation(android.widget.LinearLayout.VERTICAL);
+        android.widget.CheckBox legacy=new android.widget.CheckBox(activity);
+        legacy.setText("Сейчас старая прошивка DPass (0.6.6 или ниже)");
+        android.widget.EditText ssid=new android.widget.EditText(activity);
+        ssid.setSingleLine(true);ssid.setHint("Текущий SSID платы");ssid.setText(prefix+"-"+SUFFIX[source]);
+        android.widget.EditText pass=new android.widget.EditText(activity);
+        pass.setSingleLine(true);pass.setHint("Текущий пароль Wi-Fi");pass.setInputType(129);pass.setText(password);pass.setSaveEnabled(false);
+        android.widget.EditText admin=new android.widget.EditText(activity);
+        admin.setSingleLine(true);admin.setHint("Текущий пароль OTA");admin.setInputType(129);admin.setText(password);admin.setSaveEnabled(false);
+        legacy.setOnCheckedChangeListener((b,on)->{
+            ssid.setText(on?SSID[source]:prefix+"-"+SUFFIX[source]);
+            pass.setText(on?PASSWORD[source]:password);
+            admin.setText(on?"DPassUpdate-32":password);
+        });
         android.widget.CheckBox visibility=new android.widget.CheckBox(activity);
         visibility.setText("Текущая сеть скрытая");
         visibility.setChecked(HIDDEN[source]);
+        fields.addView(legacy);fields.addView(ssid);fields.addView(pass);fields.addView(admin);fields.addView(visibility);
         new AlertDialog.Builder(activity).setTitle("Установить " + MODES[target] + "?")
             .setMessage(note + "\n\nГотовый образ уже включён в приложение. Android попросит подтвердить подключение к Wi-Fi без интернета. Не отключайте питание; управление и передача файлов будут недоступны до перезагрузки.")
-            .setView(visibility)
-            .setPositiveButton("Продолжить", (dialog, which) -> {hidden=visibility.isChecked();begin();})
+            .setView(fields)
+            .setPositiveButton("Продолжить", (dialog, which) -> {
+                sourceSsid=ssid.getText().toString();sourcePassword=pass.getText().toString();httpPassword=admin.getText().toString();
+                if(sourceSsid.getBytes(StandardCharsets.UTF_8).length>32 || sourceSsid.isEmpty() ||
+                   sourcePassword.length()<8 || sourcePassword.length()>63 || httpPassword.isEmpty()){
+                    new AlertDialog.Builder(activity).setMessage("Проверьте SSID и пароли").setPositiveButton("OK",null).show();return;
+                }
+                hidden=visibility.isChecked();begin();
+            })
             .setNegativeButton("Отмена", null).show();
     }
 
@@ -117,7 +146,7 @@ public final class FirmwareSwitcher {
         final int run = generation;
         if (Build.VERSION.SDK_INT < 29) {
             new AlertDialog.Builder(activity).setTitle("Подключитесь к Wi-Fi платы")
-                .setMessage("Сеть: "+SSID[source]+", пароль: "+PASSWORD[source]+(hidden?" (скрытая сеть)":""))
+                .setMessage("Сеть: "+sourceSsid+(hidden?" (скрытая сеть)":""))
                 .setPositiveButton("Настройки Wi-Fi", (d, w) -> {
                     activity.startActivity(new Intent(Settings.ACTION_WIFI_SETTINGS));
                     manualConnection(run);
@@ -126,8 +155,8 @@ public final class FirmwareSwitcher {
             return;
         }
         WifiNetworkSpecifier specifier = new WifiNetworkSpecifier.Builder()
-            .setSsid(SSID[source])
-            .setWpa2Passphrase(PASSWORD[source])
+            .setSsid(sourceSsid)
+            .setWpa2Passphrase(sourcePassword)
             .setIsHiddenSsid(hidden).build();
         NetworkRequest request = new NetworkRequest.Builder()
             .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
@@ -224,9 +253,8 @@ public final class FirmwareSwitcher {
                         throw new Exception("OTA: HTTP " + code + ": " + response);
                 } finally { connection.disconnect(); http = null; }
                 ui.post(() -> { if (active(run)) finish(true, "Прошивка " + MODES[target] + " записана. Плата перезагружается.\n" +
-                    (target==4 ? "На вкладке «Сеть» задайте Wi-Fi по BLE. RESET возвращает точку OTA DPass-Net."
-                    : target==3 ? "Откройте вкладку USB. Сеть DPass-USB, пароль DPassUSB-32."
-                    : target==1 ? "Подключитесь к ESP32Keyboard и откройте вкладку HID." : target==2 ? "Включите точку на вкладке Wi-Fi." : "Откройте вкладку BLE.")); });
+                    "Новая AP: "+prefix+"-"+SUFFIX[target]+". Если профиль ещё не записан на плату: esp32s3-"+
+                    SUFFIX[target]+", пароль esp32s3Hub-32. Для настройки имени/пароля откройте «Настройки»."); });
             } catch (Exception error) {
                 ui.post(() -> { if (active(run)) finish(false, message(error) + "\nЕсли связь пропала во время записи, результат не подтверждён. Проверьте, какая прошивка запустилась; не считайте потерю Wi-Fi признаком успеха."); });
             }
@@ -239,7 +267,7 @@ public final class FirmwareSwitcher {
         connection.setConnectTimeout(8000);
         connection.setReadTimeout(15000);
         connection.setInstanceFollowRedirects(false);
-        connection.setRequestProperty("Authorization", "Basic " + Base64.encodeToString("admin:DPassUpdate-32".getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
+        connection.setRequestProperty("Authorization", "Basic " + Base64.encodeToString(("admin:"+httpPassword).getBytes(StandardCharsets.UTF_8), Base64.NO_WRAP));
         return connection;
     }
 

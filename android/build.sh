@@ -24,7 +24,7 @@ mkdir -p "$out/res"
 mkdir -p "$out/java"
 mkdir -p "$root/../dist"
 mkdir -p "$root/assets/clients"
-for client in DPass.exe dpass-linux-amd64; do
+for client in esp32s3hub-client.exe esp32s3hub-client-linux-amd64; do
   cp "$root/../dist/$client" "$root/assets/clients/$client"
   wc -c < "$root/assets/clients/$client" > "$root/assets/clients/$client.size"
 done
@@ -70,5 +70,5 @@ if [ ! -f "$key" ]; then
 fi
 apksigner sign --ks "$key" --ks-key-alias androiddebugkey \
   --ks-pass pass:android --key-pass pass:android \
-  --out ../dist/DPass-Hub.apk "$out/aligned.apk"
-apksigner verify --verbose ../dist/DPass-Hub.apk
+  --out ../dist/ESP32S3-Hub.apk "$out/aligned.apk"
+apksigner verify --verbose ../dist/ESP32S3-Hub.apk

@@ -13,7 +13,7 @@
 
 static WebServer updateServer(80);
 static BrowserOta browserOta;
-static ApControl radio("DPass-Update","DPassUpdate-32");
+static ApControl radio("Update");
 static volatile bool connected;
 
 static void handleBrowserUpdate() {
