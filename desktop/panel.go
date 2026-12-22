@@ -26,6 +26,7 @@ type panel struct {
 	Port, Inbox, Share, Error string
 	Started, Saved, Terminal  bool
 	Events                    []string
+	Nonce                     string
 }
 
 func (p *panel) Write(b []byte) (int, error) {
@@ -72,9 +73,10 @@ func controlPanel(inbox, share string) {
 		}
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 		p.Lock()
 		defer p.Unlock()
+		p.Nonce = rand.Text()
+		w.Header().Set("Content-Security-Policy", "default-src 'none'; script-src 'nonce-"+p.Nonce+"'; style-src 'unsafe-inline'; form-action 'self'; frame-ancestors 'none'")
 		if !p.Started {
 			p.Ports, _ = serial.GetPortsList()
 		}
@@ -131,6 +133,8 @@ input[type=checkbox]{width:auto;margin-right:8px;accent-color:#5de1e6}
 <p>{{.Error}}</p><form method="post">
 <label>Порт ESP32<select name="port" required>{{range .Ports}}<option>{{.}}</option>{{else}}<option value="">Подключите плату и обновите страницу</option>{{end}}</select></label>
 <label>Пароль для ESP32S3 Hub по Wi-Fi<input type="password" name="password" autocomplete="new-password" placeholder="{{if .Saved}}Сохранён • оставьте пустым или задайте новый{{else}}Задайте один раз • без него только BLE и LocalSend{{end}}"></label>
+<label><input type="checkbox" id="reveal">Показать пароль</label>
+<script nonce="{{.Nonce}}">document.getElementById('reveal').onchange=function(){this.form.elements.namedItem('password').type=this.checked?'text':'password'}</script>
 <label>Папка автоприёма<input name="in" value="{{.Inbox}}" required></label>
 <label>Папка для скачивания на телефон<input name="share" value="{{.Share}}" placeholder="Пусто — доступ выключен"></label>
 <label><input type="checkbox" name="terminal" {{if .Terminal}}checked{{end}}>Терминал • требуется пароль клиента</label>

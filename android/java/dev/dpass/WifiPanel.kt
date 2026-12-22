@@ -53,6 +53,7 @@ class WifiPanel(private val a: Activity, private val ready: ()->Boolean,
         button("Открыть настройки Wi-Fi"){a.startActivity(Intent(Settings.ACTION_WIFI_SETTINGS))}
         label("Файлы компьютера")
         view.addView(key)
+        view.addView(PasswordToggle(key))
         button("Отправить файлы на ПК"){
             if(checkReady()) a.startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).apply{
                 type="*/*"; addCategory(Intent.CATEGORY_OPENABLE); putExtra(Intent.EXTRA_ALLOW_MULTIPLE,true)

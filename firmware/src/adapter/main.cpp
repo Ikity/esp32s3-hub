@@ -35,7 +35,7 @@ bool startEthernet(IPAddress,IPAddress){return changeRoute(true);}
 void stopEthernet(){if(routeOK){changeRoute(false);routeOK=false;}}
 void serviceEthernet(){}
 #else
-#define NET_VERSION "0.6.7 DWC2"
+#define NET_VERSION "0.6.9 DWC2"
 static void networkChanged(bool){}
 static bool wifiTransferBusy(){return false;}
 #endif
@@ -391,6 +391,7 @@ static void setupFallback(){
           "<form action='/network' method='post' autocomplete='off'>"
           "<input name='ssid' required placeholder='SSID 2,4 ГГц'><br>"
           "<input type='password' name='password' minlength='8' required placeholder='Пароль WPA2'><br>"
+          "<label><input type='checkbox' onchange=\"this.form.elements.namedItem('password').type=this.checked?'text':'password'\">Показать пароль</label><br>"
           "<button>Подключить через 20 секунд</button></form>"
           "<p>Если интернет раздаёт этот же телефон, включите раздачу после отправки формы.</p>"
           "<a href='/update'>Обновить прошивку (OTA)</a>");

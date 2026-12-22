@@ -54,7 +54,7 @@ image adapter ESP32S3-Adapter-OTA Adapter
 cd "$root"
 javac -source 8 -target 8 -classpath "$platform" -d "$out/java" \
   java/com/elysium/keyboardcontroller/MainActivity.java \
-  java/dev/dpass/DPassDiscovery.java java/dev/dpass/ota/FirmwareSwitcher.java
+  java/dev/dpass/DPassDiscovery.java java/dev/dpass/PasswordToggle.java java/dev/dpass/ota/FirmwareSwitcher.java
 
 kotlinc java/dev/dpass/*.kt \
   -classpath "$platform:$out/java" -d "$out/app.jar"

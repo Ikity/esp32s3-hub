@@ -6,6 +6,7 @@ import android.app.AlertDialog;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.net.ConnectivityManager;
+import android.net.LinkProperties;
 import android.net.Network;
 import android.net.NetworkCapabilities;
 import android.net.NetworkRequest;
@@ -16,6 +17,8 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.util.Base64;
 import android.view.WindowManager;
+import android.widget.*;
+import dev.dpass.PasswordToggle;
 import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -36,6 +39,8 @@ public final class FirmwareSwitcher {
     private final ExecutorService worker = Executors.newSingleThreadExecutor();
     private final ConnectivityManager connectivity;
     private ConnectivityManager.NetworkCallback callback;
+    private Network heldNetwork;
+    private String heldPassword;
     private AlertDialog progress;
     private volatile HttpURLConnection http;
     private volatile boolean busy, uploading, destroyed;
@@ -44,7 +49,7 @@ public final class FirmwareSwitcher {
     private static final String[] IMAGES={"ESP32S3-USB63-OTA","ESP32S3-HID-OTA","ESP32S3-WiFi-OTA","ESP32S3-Storage-OTA","ESP32S3-Adapter-OTA"};
     private static final String[] SSID={"DPass-Update","ESP32Keyboard","DPass-Link","DPass-USB","DPass-Net"};
     private static final String[] PASSWORD={"DPassUpdate-32","12345678","DPassLink-32","DPassUSB-32","DPassNet-32"};
-    private static final boolean[] HIDDEN={true,false,true,false,false};
+    private static final boolean[] HIDDEN={true,false,false,false,false};
     private static final String[] SUFFIX={"Update","HID","Link","USB","Net"};
     private String prefix="esp32s3", password="esp32s3Hub-32";
     private String sourceSsid,sourcePassword,httpPassword;
@@ -52,6 +57,7 @@ public final class FirmwareSwitcher {
         this.prefix=prefix;this.password=password;
     }
     private boolean hidden;
+    private AlertDialog credentialsDialog;
     private int source, target;
     private int generation;
 
@@ -63,20 +69,75 @@ public final class FirmwareSwitcher {
 
     public boolean isBusy() { return busy; }
 
+    private boolean boardAddress(Network network) {
+        if (network == null) return false;
+        NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
+        LinkProperties links = connectivity.getLinkProperties(network);
+        if (caps == null || links == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) return false;
+        for (android.net.LinkAddress address : links.getLinkAddresses()) {
+            byte[] ip = address.getAddress().getAddress();
+            if (ip.length == 4 && (ip[0]&255)==192 && (ip[1]&255)==168 && ip[2]==4 &&
+                    (ip[3]&255)>1 && (ip[3]&255)<255) return true;
+        }
+        return false;
+    }
+
+    public Network boardNetwork() {
+        if (boardAddress(heldNetwork)) return heldNetwork;
+        for (Network n : connectivity.getAllNetworks()) if (boardAddress(n)) return n;
+        return null;
+    }
+
+    public String boardPassword(Network network) {
+        return network.equals(heldNetwork) ? heldPassword : password;
+    }
+
     public void show() {
         if (busy || destroyed) return;
-        new AlertDialog.Builder(activity).setTitle("Что сейчас на плате?")
-            .setItems(MODES, (d,i) -> {
-                source=i;
-                new AlertDialog.Builder(activity).setTitle("Что установить?")
-                    .setItems(TARGETS,(dialog,which)->confirm(which)).show();
+        new AlertDialog.Builder(activity).setTitle("Что установить на ESP32-S3?")
+            .setItems(TARGETS, (d,i) -> {
+                target=i;
+                Network current=boardNetwork();
+                if(current==null){chooseSource();return;}
+                new AlertDialog.Builder(activity).setTitle("Установить "+MODES[target]+"?")
+                    .setMessage("Телефон уже в сети 192.168.4.x. Если это Wi-Fi платы, используйте его без переподключения. Извлеките USB-диск на ПК и не отключайте питание.")
+                    .setPositiveButton("Установить", (dialog,which)->{
+                        if(!boardAddress(current)){chooseSource();return;}
+                        httpPassword=boardPassword(current);
+                        startRun();
+                        useNetwork(current,generation);
+                    })
+                    .setNeutralButton("Другая сеть",(dialog,which)->chooseSource())
+                    .setNegativeButton("Отмена",null).show();
+            }).setNegativeButton("Отмена",null).show();
+    }
+
+    public void connectOnly() {
+        if(busy || destroyed)return;
+        target=-1;
+        Network current=boardNetwork();
+        if(current==null){chooseSource();return;}
+        new AlertDialog.Builder(activity).setTitle("Wi-Fi уже подключён")
+            .setMessage("Использовать текущую сеть 192.168.4.x для проверки платы?")
+            .setPositiveButton("Проверить",(d,w)->{
+                if(!boardAddress(current)){chooseSource();return;}
+                sourceSsid="192.168.4.1";
+                httpPassword=boardPassword(current);
+                startRun();
+                useNetwork(current,generation);
             })
+            .setNeutralButton("Другая сеть",(d,w)->chooseSource())
+            .setNegativeButton("Отмена",null).show();
+    }
+
+    private void chooseSource(){
+        new AlertDialog.Builder(activity).setTitle("К какой точке платы подключиться?")
+            .setItems(MODES, (d,i) -> {source=i;confirm();})
             .setNegativeButton("Отмена", null).show();
     }
 
-    private void confirm(int destination) {
-        target=destination;
-        String note = "Включите OTA по BLE. Проверьте текущий SSID и пароль. Для первой установки поверх 0.6.6 и старее выберите старую прошивку ниже.";
+    private void confirm() {
+        String note = "Включите точку платы по BLE. Android запросит подключение по указанному паролю.";
         if(source==3)note="Сначала извлеките диск на ПК. "+note;
         if(source==4)note="Сначала нажмите «Сеть → Включить OTA» или RESET. Подключение ПК к роутеру отключится. "+note;
         android.widget.LinearLayout fields=new android.widget.LinearLayout(activity);
@@ -87,40 +148,51 @@ public final class FirmwareSwitcher {
         ssid.setSingleLine(true);ssid.setHint("Текущий SSID платы");ssid.setText(prefix+"-"+SUFFIX[source]);
         android.widget.EditText pass=new android.widget.EditText(activity);
         pass.setSingleLine(true);pass.setHint("Текущий пароль Wi-Fi");pass.setInputType(129);pass.setText(password);pass.setSaveEnabled(false);
-        android.widget.EditText admin=new android.widget.EditText(activity);
-        admin.setSingleLine(true);admin.setHint("Текущий пароль OTA");admin.setInputType(129);admin.setText(password);admin.setSaveEnabled(false);
         legacy.setOnCheckedChangeListener((b,on)->{
             ssid.setText(on?SSID[source]:prefix+"-"+SUFFIX[source]);
             pass.setText(on?PASSWORD[source]:password);
-            admin.setText(on?"DPassUpdate-32":password);
         });
         android.widget.CheckBox visibility=new android.widget.CheckBox(activity);
         visibility.setText("Текущая сеть скрытая");
         visibility.setChecked(HIDDEN[source]);
-        fields.addView(legacy);fields.addView(ssid);fields.addView(pass);fields.addView(admin);fields.addView(visibility);
-        new AlertDialog.Builder(activity).setTitle("Установить " + MODES[target] + "?")
-            .setMessage(note + "\n\nГотовый образ уже включён в приложение. Android попросит подтвердить подключение к Wi-Fi без интернета. Не отключайте питание; управление и передача файлов будут недоступны до перезагрузки.")
-            .setView(fields)
-            .setPositiveButton("Продолжить", (dialog, which) -> {
-                sourceSsid=ssid.getText().toString();sourcePassword=pass.getText().toString();httpPassword=admin.getText().toString();
-                if(sourceSsid.getBytes(StandardCharsets.UTF_8).length>32 || sourceSsid.isEmpty() ||
-                   sourcePassword.length()<8 || sourcePassword.length()>63 || httpPassword.isEmpty()){
-                    new AlertDialog.Builder(activity).setMessage("Проверьте SSID и пароли").setPositiveButton("OK",null).show();return;
-                }
-                hidden=visibility.isChecked();begin();
-            })
+        fields.setPadding(40,12,40,12);
+        fields.addView(legacy);fields.addView(ssid);fields.addView(pass);fields.addView(new PasswordToggle(pass));fields.addView(visibility);
+        ScrollView scroll=new ScrollView(activity);scroll.addView(fields);
+        AlertDialog dialog=new AlertDialog.Builder(activity).setTitle(target<0?"Wi-Fi платы":"Установить "+MODES[target]+"?")
+            .setMessage(note+(target<0?"":" Не отключайте питание при обновлении."))
+            .setView(scroll)
+            .setPositiveButton(target<0?"Подключиться":"Подключить и установить",null)
             .setNegativeButton("Отмена", null).show();
+        credentialsDialog=dialog;
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            sourceSsid=ssid.getText().toString();sourcePassword=pass.getText().toString();
+            if(sourceSsid.getBytes(StandardCharsets.UTF_8).length>32 || sourceSsid.isEmpty()){
+                ssid.setError("SSID: 1–32 байта");return;
+            }
+            if(!sourcePassword.matches("[ -~]{8,63}")){
+                pass.setError("Пароль Wi-Fi: 8–63 печатных ASCII");return;
+            }
+            httpPassword=legacy.isChecked()?"DPassUpdate-32":sourcePassword;
+            hidden=visibility.isChecked();
+            dialog.dismiss();
+            begin();
+        });
     }
 
-    private void begin() {
-        if (busy || destroyed) return;
+    private void startRun() {
         busy = true;
         uploading = false;
         ++generation;
         listener.changed(true);
         activity.getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        progress = new AlertDialog.Builder(activity).setTitle("Смена прошивки")
+        progress = new AlertDialog.Builder(activity).setTitle(target<0?"Wi-Fi платы":"Смена прошивки")
             .setMessage("Подключение к плате…").setCancelable(false).show();
+    }
+
+    private void begin() {
+        if (busy || destroyed) return;
+        releaseNetwork();
+        startRun();
         if (Build.VERSION.SDK_INT >= 29) {
             String permission = Build.VERSION.SDK_INT >= 33 && activity.getApplicationInfo().targetSdkVersion >= 33
                 ? Manifest.permission.NEARBY_WIFI_DEVICES : Manifest.permission.ACCESS_FINE_LOCATION;
@@ -145,6 +217,46 @@ public final class FirmwareSwitcher {
         if (!busy || destroyed) return;
         final int run = generation;
         if (Build.VERSION.SDK_INT < 29) {
+            if(connectLegacy(run))return;
+            manualPrompt(run);
+            return;
+        }
+        try {
+            requestBoard(run);
+        } catch (RuntimeException error) { finish(false, message(error)); }
+    }
+
+    @SuppressWarnings("deprecation")
+    private boolean connectLegacy(int run) {
+        android.net.wifi.WifiManager wifi=activity.getApplicationContext().getSystemService(android.net.wifi.WifiManager.class);
+        if(wifi==null || !wifi.isWifiEnabled())return false;
+        try {
+            android.net.wifi.WifiConfiguration config=new android.net.wifi.WifiConfiguration();
+            config.SSID=org.json.JSONObject.quote(sourceSsid);
+            config.preSharedKey=org.json.JSONObject.quote(sourcePassword);
+            config.hiddenSSID=hidden;
+            config.allowedKeyManagement.set(android.net.wifi.WifiConfiguration.KeyMgmt.WPA_PSK);
+            int id=wifi.addNetwork(config);
+            if(id<0 || !wifi.enableNetwork(id,true))return false;
+            ui.postDelayed(new Runnable(){
+                int attempts=0;
+                @Override public void run(){
+                    if(!active(run) || uploading)return;
+                    Network network=boardNetwork();
+                    android.net.wifi.WifiInfo info;
+                    try{info=wifi.getConnectionInfo();}
+                    catch(SecurityException denied){manualPrompt(run);return;}
+                    if(network!=null && info!=null && info.getNetworkId()==id){
+                        useNetwork(network,run);
+                    }else if(++attempts>=40)manualPrompt(run);
+                    else ui.postDelayed(this,500);
+                }
+            },500);
+            return true;
+        }catch(RuntimeException error){return false;}
+    }
+
+    private void manualPrompt(int run){
             new AlertDialog.Builder(activity).setTitle("Подключитесь к Wi-Fi платы")
                 .setMessage("Сеть: "+sourceSsid+(hidden?" (скрытая сеть)":""))
                 .setPositiveButton("Настройки Wi-Fi", (d, w) -> {
@@ -152,8 +264,9 @@ public final class FirmwareSwitcher {
                     manualConnection(run);
                 }).setNegativeButton("Отмена", (d, w) -> finish(false, "Отменено до записи прошивки."))
                 .setCancelable(false).show();
-            return;
-        }
+    }
+
+    private void requestBoard(int run){
         WifiNetworkSpecifier specifier = new WifiNetworkSpecifier.Builder()
             .setSsid(sourceSsid)
             .setWpa2Passphrase(sourcePassword)
@@ -164,12 +277,13 @@ public final class FirmwareSwitcher {
             .setNetworkSpecifier(specifier).build();
         callback = new ConnectivityManager.NetworkCallback() {
             @Override public void onAvailable(Network network) {
-                if (!active(run) || uploading) return;
-                uploading = true;
-                upload(network, run);
+                useNetwork(network,run);
+            }
+            @Override public void onLinkPropertiesChanged(Network network,LinkProperties links){
+                useNetwork(network,run);
             }
             @Override public void onUnavailable() {
-                if (active(run)) finish(false, "Wi-Fi платы недоступен или подключение отменено. Включите точку по BLE и проверьте флажок скрытой сети. На Android 10–12 также проверьте, включена ли геолокация.");
+                if (active(run) && !uploading) connectionFailed(run);
             }
             @Override public void onLost(Network network) {
                 // During OTA the HTTP result, not a network callback, decides
@@ -177,8 +291,18 @@ public final class FirmwareSwitcher {
                 if (active(run) && !uploading) finish(false, "Связь с платой потеряна до начала записи.");
             }
         };
-        try { connectivity.requestNetwork(request, callback, ui, 45000); }
-        catch (Exception error) { finish(false, message(error)); }
+        connectivity.requestNetwork(request, callback, ui, 45000);
+        ui.postDelayed(()->{if(active(run) && !uploading)connectionFailed(run);},47000);
+    }
+
+    private void connectionFailed(int run){
+        if(active(run))finish(false,"Не удалось подключиться к "+sourceSsid+". Проверьте пароль, видимость точки и разрешения Wi-Fi.");
+    }
+
+    private void useNetwork(Network network,int run){
+        if(!active(run) || uploading || !boardAddress(network))return;
+        uploading=true;
+        upload(network,run);
     }
 
     private void manualConnection(int run) {
@@ -186,18 +310,37 @@ public final class FirmwareSwitcher {
             .setMessage("После подключения к сети без интернета нажмите «Подключился».")
             .setPositiveButton("Подключился", (d, w) -> {
                 if (!active(run)) return;
-                for (Network network : connectivity.getAllNetworks()) {
-                    NetworkCapabilities caps = connectivity.getNetworkCapabilities(network);
-                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)) {
-                        uploading = true; upload(network, run); return;
-                    }
-                }
+                Network network=boardNetwork();
+                if(network!=null){useNetwork(network,run);return;}
                 finish(false, "Нет подключения к Wi-Fi платы.");
             }).setNegativeButton("Отмена", (d, w) -> finish(false, "Отменено до записи прошивки."))
             .setCancelable(false).show();
     }
 
     private boolean active(int run) { return !destroyed && busy && generation == run; }
+
+    private void retryAuth(Network network,int run){
+        if(!active(run))return;
+        ++generation; // invalidate timeout and callbacks for the first check
+        if(progress!=null)progress.hide();
+        EditText pass=new EditText(activity);
+        pass.setInputType(129);pass.setSingleLine(true);pass.setHint("Пароль веб-OTA");
+        pass.setText(httpPassword);
+        LinearLayout form=new LinearLayout(activity);
+        form.setOrientation(LinearLayout.VERTICAL);form.setPadding(40,12,40,12);
+        form.addView(pass);form.addView(new PasswordToggle(pass));
+        credentialsDialog=new AlertDialog.Builder(activity).setTitle("Плата отклонила пароль OTA")
+            .setMessage("Wi-Fi уже подключён. Введите только пароль веб-OTA. Для старых прошивок: DPassUpdate-32.")
+            .setView(form).setCancelable(false)
+            .setPositiveButton("Повторить",(d,w)->{
+                if(destroyed)return;
+                httpPassword=pass.getText().toString();
+                if(!boardAddress(network)){finish(false,"Связь с платой потеряна.");return;}
+                progress.show();
+                upload(network,generation);
+            })
+            .setNegativeButton("Отмена",(d,w)->finish(false,"Отменено до записи.")).show();
+    }
 
     private void upload(Network network, int run) {
         ui.postDelayed(() -> {
@@ -209,6 +352,26 @@ public final class FirmwareSwitcher {
         }, 120000);
         worker.execute(() -> {
             try {
+                if (!active(run)) return;
+                updateMessage(run, "Проверка OTA на плате…");
+                HttpURLConnection check = open(network, "/update");
+                try {
+                    int code = check.getResponseCode();
+                    if(code==401){
+                        ui.post(()->retryAuth(network,run));
+                        return;
+                    }
+                    if(code!=200 || !body(check,code).contains("<title>ESP32-S3 OTA</title>"))
+                        throw new Exception("В этой сети не найдена плата с OTA (HTTP "+code+").");
+                } finally { check.disconnect(); http = null; }
+                if(target<0){
+                    ui.post(()->{
+                        if(!active(run))return;
+                        heldNetwork=network;heldPassword=httpPassword;
+                        finish(true,"Соединение с "+sourceSsid+" проверено. Можно выбрать прошивку или записать профиль AP.");
+                    });
+                    return;
+                }
                 byte[] image = readAsset("firmware/" + IMAGES[target] + ".bin", 0x140000);
                 if (image.length < 24 || (image[0] & 255) != 0xe9 || image[12] != 9 || image[13] != 0)
                     throw new Exception("В приложении нет корректного образа ESP32-S3. Пересоберите комплект.");
@@ -216,15 +379,6 @@ public final class FirmwareSwitcher {
                 StringBuilder hash = new StringBuilder();
                 for (byte b : MessageDigest.getInstance("SHA-256").digest(image)) hash.append(String.format("%02x", b & 255));
                 if (!expected.equals(hash.toString())) throw new Exception("Контрольная сумма встроенной прошивки не совпадает.");
-                if (!active(run)) return;
-                updateMessage(run, "Проверка OTA на плате…");
-                HttpURLConnection check = open(network, "/update");
-                try {
-                    int code = check.getResponseCode();
-                    String page = body(check, code);
-                    if (code != 200 || !page.contains("<title>ESP32-S3 OTA</title>"))
-                        throw new Exception("Плата не подтвердила поддержку OTA (HTTP " + code + "). Проверьте прошивку, пароль и 5-минутное окно DPass.");
-                } finally { check.disconnect(); http = null; }
                 if (!active(run)) return;
                 String boundary = "DPassOTA" + System.nanoTime();
                 byte[] start = ("--" + boundary + "\r\nContent-Disposition: form-data; name=\"firmware\"; filename=\"firmware.bin\"\r\nContent-Type: application/octet-stream\r\n\r\n").getBytes(StandardCharsets.US_ASCII);
@@ -256,7 +410,7 @@ public final class FirmwareSwitcher {
                     "Новая AP: "+prefix+"-"+SUFFIX[target]+". Если профиль ещё не записан на плату: esp32s3-"+
                     SUFFIX[target]+", пароль esp32s3Hub-32. Для настройки имени/пароля откройте «Настройки»."); });
             } catch (Exception error) {
-                ui.post(() -> { if (active(run)) finish(false, message(error) + "\nЕсли связь пропала во время записи, результат не подтверждён. Проверьте, какая прошивка запустилась; не считайте потерю Wi-Fi признаком успеха."); });
+                ui.post(() -> { if (active(run)) finish(false, message(error) + (target<0?"":"\nЕсли связь пропала во время записи, проверьте, какая прошивка запустилась.")); });
             }
         });
     }
@@ -294,22 +448,29 @@ public final class FirmwareSwitcher {
     private void finish(boolean success, String text) {
         if (destroyed || !busy) return;
         busy = false;
-        releaseNetwork();
+        if(!success || target>=0)releaseNetwork();
         if (progress != null) { progress.dismiss(); progress = null; }
         activity.getWindow().clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         listener.changed(false);
-        AlertDialog.Builder result = new AlertDialog.Builder(activity).setTitle(success ? "Готово" : "Смена прошивки не завершена").setMessage(text);
+        AlertDialog.Builder result = new AlertDialog.Builder(activity).setTitle(success ? "Готово" : target<0?"Нет связи с платой":"Смена прошивки не завершена").setMessage(text);
         result.setPositiveButton("OK", null);
+        if(!success)result.setNeutralButton("Подключиться",(d,w)->connectOnly());
         result.show();
     }
 
     private void releaseNetwork() {
+        heldNetwork=null;heldPassword=null;
         if (callback != null) {
             try { connectivity.unregisterNetworkCallback(callback); } catch (IllegalArgumentException ignored) { }
             callback = null;
         }
     }
+    public void hidePasswords(){
+        if(credentialsDialog!=null && credentialsDialog.isShowing())
+            PasswordToggle.hideAll(credentialsDialog.getWindow().getDecorView());
+    }
     public void close() {
+        if(credentialsDialog!=null)credentialsDialog.dismiss();
         destroyed = true;
         busy = false;
         releaseNetwork();

@@ -101,7 +101,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         }
         receive = Button(this).apply { text = "Скачать с ПК" }
         status = TextView(this).apply { text = "ESP32S3 Hub  •  Подключите ESP32-S3 к ПК"; setPadding(32,18,32,18) }
-        firmwareButton = Button(this).apply { text = "Выбрать прошивку" }
+        firmwareButton = Button(this).apply { text = "Обновить прошивку (OTA)";isAllCaps=false }
         firmwareSwitcher = FirmwareSwitcher(this) { updating ->
             pauseHid(updating)
             pick.isEnabled = !updating && !busy
@@ -131,15 +131,24 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
         val settingsPage=LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; setPadding(32,48,32,32)
             addView(TextView(this@MainActivity).apply {
-                text = "Прошивки ESP32-S3\n\nBLE — файлы по Bluetooth\nHID — клавиатура и мышь\nWi-Fi — файлы и LocalSend\nUSB Storage — диск без клиента ПК\nUSB Ethernet — Wi-Fi-адаптер для ПК\n\nВыберите сначала текущую, затем нужную прошивку. Смена вкладки не перепрошивает плату."
+                text = "Прошивки ESP32-S3\nЕсли телефон уже в сети платы, сразу выберите, что установить. Иначе включите точку платы по BLE и выберите подключение в меню OTA."
             })
             addView(firmwareButton)
-            boardProfile=BoardProfile(this@MainActivity,{!busy && !storage.running && !wifi.running && !firmwareSwitcher.isBusy}){
+            addView(Button(this@MainActivity).apply{
+                text="Подключиться к Wi-Fi платы";isAllCaps=false
+                setOnClickListener {
+                    if(storage.running || busy || wifi.running || boardProfile.busy || firmwareSwitcher.isBusy)
+                        show("Сначала завершите текущую операцию")
+                    else firmwareSwitcher.connectOnly()
+                }
+            })
+            boardProfile=BoardProfile(this@MainActivity,firmwareSwitcher,{!busy && !storage.running && !wifi.running && !firmwareSwitcher.isBusy}){
                 firmwareSwitcher.setApProfile(it.prefix,it.password)
             }
             addView(boardProfile.view)
         }
         fun select(index: Int) {
+            if(pages.displayedChild!=index)PasswordToggle.hideAll(pages.currentView)
             if (pages.displayedChild == 2 && index != 2) pauseHid(false)
             pages.displayedChild = index
             for (i in 0 until tabs.childCount) {
@@ -159,7 +168,7 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
             }
         }
         pages.addView(ScrollView(this).apply{addView(ethernet.view)})
-        pages.addView(settingsPage)
+        pages.addView(ScrollView(this).apply{addView(settingsPage)})
         listOf("Wi-Fi","BLE","HID","USB","Терминал","Сеть","Настройки").forEachIndexed { i,title ->
             tabs.addView(Button(this).apply {
                 text=title;isAllCaps=false;textSize=13f;setPadding(0,0,0,0)
@@ -775,6 +784,8 @@ class MainActivity : com.elysium.keyboardcontroller.MainActivity() {
     }
 
     override fun onStop(){
+        PasswordToggle.hideAll(window.decorView)
+        firmwareSwitcher.hidePasswords()
         super.onStop()
         ethernet.save()
     }

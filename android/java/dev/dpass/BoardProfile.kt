@@ -1,8 +1,7 @@
 package dev.dpass
 
 import android.app.Activity
-import android.net.ConnectivityManager
-import android.net.NetworkCapabilities
+import dev.dpass.ota.FirmwareSwitcher
 import android.util.Base64
 import android.widget.Button
 import android.widget.EditText
@@ -19,7 +18,7 @@ internal fun apCredentials(a:Activity):ApCredentials{
     return ApCredentials(data.getString("prefix"),data.getString("password"))
 }
 
-internal class BoardProfile(private val a:Activity,private val ready:()->Boolean,
+internal class BoardProfile(private val a:Activity,private val switcher:FirmwareSwitcher,private val ready:()->Boolean,
                             private val changed:(ApCredentials)->Unit){
     val view=LinearLayout(a).apply{orientation=LinearLayout.VERTICAL}
     private val store=NetworkProfile(a,"board-ap")
@@ -38,6 +37,7 @@ internal class BoardProfile(private val a:Activity,private val ready:()->Boolean
     init{
         view.addView(TextView(a).apply{text="Общее имя и пароль всех точек платы\nПо умолчанию esp32s3-{Update,HID,Link,USB,Net,Share}, пароль esp32s3Hub-32.\nИзменение применяется после RESET и сохраняется при OTA. Запишите пароль: RESET его не сбрасывает."})
         view.addView(prefix);view.addView(password)
+        view.addView(PasswordToggle(password))
         save=Button(a).apply{text="Использовать в приложении";isAllCaps=false;setOnClickListener{saveLocally()}}
         send=Button(a).apply{text="Записать на плату по Wi-Fi";isAllCaps=false;setOnClickListener{sendToBoard()}}
         view.addView(save);view.addView(send);view.addView(status)
@@ -63,20 +63,17 @@ internal class BoardProfile(private val a:Activity,private val ready:()->Boolean
     private fun sendToBoard(){
         if(!ready() || busy){status.text="Сначала завершите передачу, USB-диск или OTA";return}
         val next=input()?:return
-        val cm=a.getSystemService(ConnectivityManager::class.java)
-        val net=cm.allNetworks.firstOrNull{
-            cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI)==true &&
-            cm.getLinkProperties(it)?.linkAddresses?.any{ip->ip.address.hostAddress?.startsWith("192.168.4.")==true}==true
-        }
-        if(net==null){status.text="Включите OTA по BLE и подключите телефон к текущей AP платы (192.168.4.1).";return}
-        val old=current
-        val conn=net.openConnection(URL("http://192.168.4.1/ap-profile")) as HttpURLConnection
+        val net=switcher.boardNetwork()
+        if(net==null){status.text="Сначала подключитесь к текущей точке платы. Затем повторите запись.";switcher.connectOnly();return}
+        val oldPassword=switcher.boardPassword(net)
+        val conn=try{net.openConnection(URL("http://192.168.4.1/ap-profile")) as HttpURLConnection}
+        catch(_:Exception){status.text="Сеть платы недоступна. Повторите подключение.";return}
         request=conn;save.isEnabled=false;send.isEnabled=false
         Thread({
             val result=try{
                 conn.requestMethod="POST";conn.doOutput=true;conn.connectTimeout=6000;conn.readTimeout=10000
                 conn.instanceFollowRedirects=false
-                conn.setRequestProperty("Authorization","Basic "+Base64.encodeToString("admin:${old.password}".toByteArray(),Base64.NO_WRAP))
+                conn.setRequestProperty("Authorization","Basic "+Base64.encodeToString("admin:$oldPassword".toByteArray(),Base64.NO_WRAP))
                 conn.setRequestProperty("Content-Type","application/x-www-form-urlencoded; charset=UTF-8")
                 val body="prefix="+URLEncoder.encode(next.prefix,"UTF-8")+"&password="+URLEncoder.encode(next.password,"UTF-8")
                 conn.outputStream.use{it.write(body.toByteArray())}

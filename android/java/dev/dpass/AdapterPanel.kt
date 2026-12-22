@@ -141,12 +141,15 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
         })
         button("Выбрать доступную сеть (SSID)"){send("SCAN",null)}
         view.addView(network);view.addView(password)
+        view.addView(PasswordToggle(password))
         view.addView(share)
         view.addView(TextView(a).apply{text="Имя и пароль AP, включая Share, общие для всех прошивок. Изменяются в «Настройки»."})
         view.addView(proxy)
         val options=LinearLayout(a).apply{
             orientation=LinearLayout.VERTICAL;visibility=View.GONE
             listOf(gateway,host,port,auth,login,secret).forEach{addView(it)}
+            val reveal=PasswordToggle(secret).apply{visibility=View.GONE}
+            addView(reveal)
             addView(TextView(a).apply{text="DNS через SOCKS5 • основной и резервный IPv4"})
             listOf(primary,secondary,routerDns,fallback,directPing).forEach{addView(it)}
             routerDns.setOnCheckedChangeListener{_,v->primary.isEnabled=!v;secondary.isEnabled=!v}
@@ -156,6 +159,8 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
             auth.setOnCheckedChangeListener{_,v->
                 login.visibility=if(v)View.VISIBLE else View.GONE
                 secret.visibility=login.visibility
+                reveal.visibility=login.visibility
+                if(!v)reveal.isChecked=false
             }
             addView(TextView(a).apply{text="Обычные DNS-запросы идут через SOCKS5 по TCP:53 или напрямую к DNS раздачи по UDP. В последнем случае раздача видит запросы. QUIC заблокирован. SOCKS5 сам не шифрует соединение."})
         }
@@ -163,6 +168,7 @@ class AdapterPanel(private val a:Activity,private val send:(String,ByteArray?)->
         val apply=Button(a).apply{isAllCaps=false;text="Подключить напрямую";setOnClickListener{configure()}}
         proxy.setOnCheckedChangeListener{_,v->
             options.visibility=if(v)View.VISIBLE else View.GONE
+            if(!v)PasswordToggle.hideAll(options)
             apply.text=if(v)"Подключить через SOCKS5" else "Подключить напрямую"
             if(!v){fallback.isChecked=false;directPing.isChecked=false;routerDns.isChecked=false}
         }
